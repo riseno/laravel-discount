@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use laravel::model::{Draft, Hooks, model};
 use laravel::time::Timestamp;
 
@@ -60,16 +62,46 @@ impl DiscountCode {
         organization_id: i64,
         code: &str,
     ) -> laravel::Result<Option<(Self, Discount)>> {
-        let Some(found) = Self::query()
-            .filter(Self::organization_id.eq(organization_id) & Self::code.eq(normalize(code)))
-            .first()
+        Ok(Self::find_all_in(organization_id, [code])
             .await?
-        else {
-            return Ok(None);
-        };
-        Ok(Discount::find(found.discount_id)
-            .await?
-            .map(|discount| (found, discount)))
+            .into_values()
+            .next())
+    }
+
+    /// The codes of `codes` organization `organization_id` has, without case, with their
+    /// discounts, by the code as it's kept, in a few queries however many there are. A code is
+    /// only itself: the database's collation may match `SÚMMER10` with `SUMMER10`, and this
+    /// doesn't.
+    pub(crate) async fn find_all_in(
+        organization_id: i64,
+        codes: impl IntoIterator<Item = &str>,
+    ) -> laravel::Result<HashMap<String, (Self, Discount)>> {
+        let codes: Vec<String> = codes.into_iter().map(normalize).collect();
+        let mut found = HashMap::new();
+        for chunk in codes.chunks(1_000) {
+            let rows = Self::query()
+                .filter(
+                    Self::organization_id.eq(organization_id) & Self::code.is_in(chunk.to_vec()),
+                )
+                .get()
+                .await?;
+            let rows: Vec<Self> = rows
+                .into_iter()
+                .filter(|row| chunk.contains(&row.code))
+                .collect();
+            let discounts = Discount::query()
+                .filter(
+                    Discount::id.is_in(rows.iter().map(|row| row.discount_id).collect::<Vec<_>>()),
+                )
+                .get()
+                .await?;
+            for row in rows {
+                if let Some(discount) = discounts.iter().find(|d| d.id == row.discount_id) {
+                    found.insert(row.code.clone(), (row, discount.clone()));
+                }
+            }
+        }
+        Ok(found)
     }
 }
 

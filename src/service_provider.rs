@@ -49,7 +49,9 @@ impl ServiceProvider for DiscountServiceProvider {
             if status.is_server_error() {
                 return None;
             }
-            tracing::debug!(error = refusal.code(), "{refusal}");
+            // The message echoes the code the customer typed: no line of theirs in the log.
+            let message = refusal.to_string().replace(char::is_control, " ");
+            tracing::debug!(error = refusal.code(), "{message}");
             request
                 .expects_json()
                 .then(|| (status, Json(refusal.body())).into_response())

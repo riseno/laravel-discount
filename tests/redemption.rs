@@ -308,7 +308,7 @@ async fn a_discount_out_of_its_window_since_pricing_is_refused() {
             let refused = order.reserve_discounts(&pricing).await.unwrap_err();
             assert_eq!(
                 error(&refused),
-                Error::NotStarted {
+                Error::Expired {
                     code: "Winter sale".into()
                 }
             );

@@ -17,6 +17,16 @@ impl Source {
             id: M::META.key.get(model).to_i64(),
         }
     }
+
+    /// Its redemptions that hold a use, `Reserved` or `Committed`.
+    pub(crate) fn redemptions(&self) -> laravel::db::Builder<Redemption> {
+        Redemption::query().filter(
+            Redemption::source_type.eq(self.kind.as_str())
+                & Redemption::source_id.eq(self.id)
+                & Redemption::status
+                    .is_in([RedemptionStatus::Reserved, RedemptionStatus::Committed]),
+        )
+    }
 }
 
 /// The key of a model that redeems discounts: the `u64` that `laravel new` generates, or an
@@ -82,13 +92,7 @@ pub trait RedeemsDiscounts: Model<Key: SourceKey> {
     /// # Ok(()) }
     /// ```
     fn redemptions(&self) -> laravel::db::Builder<Redemption> {
-        let source = Source::of(self);
-        Redemption::query().filter(
-            Redemption::source_type.eq(source.kind)
-                & Redemption::source_id.eq(source.id)
-                & Redemption::status
-                    .is_in([RedemptionStatus::Reserved, RedemptionStatus::Committed]),
-        )
+        Source::of(self).redemptions()
     }
 
     /// Reserve the discounts `pricing` applied, a use of each, to keep while the order is paid:
@@ -97,7 +101,10 @@ pub trait RedeemsDiscounts: Model<Key: SourceKey> {
     /// time again, one the pricing no longer has is released, and a new one is claimed. Awaits to
     /// the order's redemptions, in discount id order.
     ///
-    /// Reserve the pricing the server computed, never one a client sent: it trusts its amounts.
+    /// Reserve the pricing the server computed, as `price` returned it, never one a client sent
+    /// or one changed since: it trusts its amounts. One order's reserves, commits and releases
+    /// run one at a time, so of two reserves at once, such as two tabs checking out, the last
+    /// sets what the order has.
     ///
     /// ```no_run
     /// use laravel_discount::prelude::*;
@@ -111,14 +118,15 @@ pub trait RedeemsDiscounts: Model<Key: SourceKey> {
     ///
     /// Awaited, [`Error::UsedUp`](crate::Error::UsedUp) when a discount or its code has no use
     /// left, [`AlreadyUsed`](crate::Error::AlreadyUsed) when the customer has used theirs,
-    /// [`NotStarted`](crate::Error::NotStarted) or [`Expired`](crate::Error::Expired) out of its
-    /// window, [`CustomerRequired`](crate::Error::CustomerRequired) for a discount of one use per
-    /// customer and a basket with none, and
+    /// [`CodeNotFound`](crate::Error::CodeNotFound) for a code that's gone or hasn't started,
+    /// [`Expired`](crate::Error::Expired) for one that's ended and an automatic discount out of
+    /// its window or gone, [`CustomerRequired`](crate::Error::CustomerRequired) for a discount of
+    /// one use per customer and a basket with none, and
     /// [`NotInOrganization`](crate::Error::NotInOrganization) for another organization's: nothing
     /// was reserved. [`Invalid`](crate::Error::Invalid) for a time under a second or over 30
     /// days.
     fn reserve_discounts(&self, pricing: &Pricing) -> PendingReservation {
-        PendingReservation::new(Source::of(self), self.redemptions(), pricing)
+        PendingReservation::new(Source::of(self), pricing)
     }
 
     /// Commit the order's reservations, such as when it's paid, in one transaction: each one's
@@ -136,7 +144,7 @@ pub trait RedeemsDiscounts: Model<Key: SourceKey> {
     /// [`Error::ReservationExpired`](crate::Error::ReservationExpired) when one of them ran out of
     /// time, and none is committed: price and reserve again, then commit.
     fn commit_discounts(&self) -> impl Future<Output = laravel::Result<Vec<Redemption>>> + Send {
-        Redemption::end_all(self.redemptions(), RedemptionStatus::Committed)
+        Redemption::end_all(Source::of(self), RedemptionStatus::Committed)
     }
 
     /// Release the order's redemptions, reserved or committed, such as when it's cancelled or
@@ -153,6 +161,6 @@ pub trait RedeemsDiscounts: Model<Key: SourceKey> {
     ///
     /// The database's, when it can't be reached.
     fn release_discounts(&self) -> impl Future<Output = laravel::Result<Vec<Redemption>>> + Send {
-        Redemption::end_all(self.redemptions(), RedemptionStatus::Released)
+        Redemption::end_all(Source::of(self), RedemptionStatus::Released)
     }
 }

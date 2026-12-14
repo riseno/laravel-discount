@@ -73,12 +73,13 @@ impl Basket {
     }
 
     /// The basket for `customer`, such as `user.id`: per-customer limits count by it, and need
-    /// it.
+    /// it. Give an id that stays the customer's and isn't anyone else's, of 255 characters or
+    /// fewer, rather than an email they could change.
     ///
     /// ```
     /// use laravel_discount::prelude::*;
     ///
-    /// let basket = Basket::new(Currency::of("USD")?).customer("ada@example.com");
+    /// let basket = Basket::new(Currency::of("USD")?).customer(42);
     /// # Ok::<_, laravel_currency::Error>(())
     /// ```
     #[must_use]
@@ -126,8 +127,17 @@ impl Basket {
         self.organization_id.unwrap_or_else(current_organization)
     }
 
-    /// [`Error::Invalid`] for a line the basket can't price.
+    /// [`Error::Invalid`] for a line the basket can't price, or a customer too long to count.
     pub(crate) fn check(&self) -> Result<(), Error> {
+        if let Some(customer) = self.customer.as_ref().filter(|c| c.chars().count() > 255) {
+            return Err(Error::invalid(
+                "We couldn't check this discount for your account.",
+                format!(
+                    "The basket's customer is {} characters long: give an id of 255 or fewer, such as user.id",
+                    customer.chars().count()
+                ),
+            ));
+        }
         for line in &self.lines {
             if !(1..=MOST_UNITS).contains(&line.quantity) {
                 return Err(Error::invalid(

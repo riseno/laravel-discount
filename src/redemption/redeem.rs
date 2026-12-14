@@ -1,7 +1,8 @@
 //! Redemption: an order reserves the discounts its pricing applied, commits them when it's paid,
-//! and releases them when it's cancelled. Every transaction takes its discounts' rows first, in id
-//! order, so reserves, commits, releases and sweeps of one discount queue rather than deadlock; and
-//! every status change is one conditional update, so a use comes back once.
+//! and releases them when it's cancelled. Every transaction takes its order's row first, then its
+//! discounts' rows in id order, so reserves, commits, releases and sweeps of one order or one
+//! discount queue rather than deadlock; and every status change is one conditional update, so a
+//! use comes back once.
 
 use std::future::IntoFuture;
 use std::pin::Pin;
@@ -15,8 +16,8 @@ use crate::models::source::Source;
 use crate::redemption::clock;
 use crate::redemption::config::{DiscountConfig, LONGEST_RESERVATION};
 use crate::{
-    Applied, Discount, DiscountRedeemed, DiscountReleased, Error, Pricing, Redemption,
-    RedemptionStatus, ReleaseReason,
+    Applied, Discount, DiscountMethod, DiscountRedeemed, DiscountReleased, Error, Pricing,
+    Redemption, RedemptionStatus, ReleaseReason,
 };
 
 const ATTEMPTS: u32 = 5;
@@ -24,6 +25,7 @@ const DISCOUNTS: &str = "discounts";
 const CODES: &str = "discount_codes";
 const CUSTOMER_USES: &str = "discount_customer_uses";
 const REDEMPTIONS: &str = "discount_redemptions";
+const SOURCES: &str = "discount_sources";
 /// How many discounts the sweep takes at a time, and how many reservations of each.
 const BATCH: u64 = 100;
 
@@ -98,18 +100,20 @@ impl Discount {
 }
 
 impl Redemption {
-    /// Commit, or release, every redemption `live` has, in one transaction: what
+    /// Commit, or release, every redemption `source` holds, in one transaction: what
     /// `commit_discounts` and `release_discounts` run. Returns the ones that are `status` now;
     /// none is `Ok(vec![])`.
     pub(crate) async fn end_all(
-        live: Builder<Self>,
+        source: Source,
         status: RedemptionStatus,
     ) -> laravel::Result<Vec<Self>> {
-        let discounts = live.clone().pluck(Self::discount_id).await?;
-        if discounts.is_empty() {
-            return Ok(vec![]);
-        }
         db::transaction_with_attempts(ATTEMPTS, async move |_| {
+            take(&source).await?;
+            let live = source.redemptions();
+            let discounts = live.clone().pluck(Self::discount_id).await?;
+            if discounts.is_empty() {
+                return Ok(vec![]);
+            }
             lock(&discounts).await?;
             let live = live
                 .filter(Self::discount_id.is_in(discounts))
@@ -157,16 +161,14 @@ impl Redemption {
 #[must_use = "a reservation does nothing until it's awaited"]
 pub struct PendingReservation {
     source: Source,
-    live: Builder<Redemption>,
     pricing: Pricing,
     expires_in: Option<ExactDuration>,
 }
 
 impl PendingReservation {
-    pub(crate) fn new(source: Source, live: Builder<Redemption>, pricing: &Pricing) -> Self {
+    pub(crate) fn new(source: Source, pricing: &Pricing) -> Self {
         Self {
             source,
-            live,
             pricing: pricing.clone(),
             expires_in: None,
         }
@@ -190,10 +192,7 @@ impl PendingReservation {
     async fn reserve(self) -> laravel::Result<Vec<Redemption>> {
         let seconds = seconds(self.expires_in)?;
         let Self {
-            source,
-            live,
-            pricing,
-            ..
+            source, pricing, ..
         } = self;
         let customer = pricing.customer;
         let organization = pricing.organization_id;
@@ -211,12 +210,20 @@ impl PendingReservation {
                     .await?;
             }
         }
-        // The discounts the order holds now, as well as the pricing's, so it can let go of those
-        // the pricing no longer has.
-        let mut discounts = live.clone().pluck(Redemption::discount_id).await?;
-        discounts.extend(applied.iter().map(|applied| applied.discount_id));
+        db::table(SOURCES)
+            .insert_or_ignore(values! {
+                source_type: source.kind.as_str(),
+                source_id: source.id,
+            })
+            .await?;
 
         db::transaction_with_attempts(ATTEMPTS, async move |_| {
+            take(&source).await?;
+            // The discounts the order holds now, as well as the pricing's, so it can let go of
+            // those the pricing no longer has.
+            let live = source.redemptions();
+            let mut discounts = live.clone().pluck(Redemption::discount_id).await?;
+            discounts.extend(applied.iter().map(|applied| applied.discount_id));
             lock(&discounts).await?;
             let rows = latest(Discount::query().filter(Discount::id.is_in(discounts.clone())))?
                 .get()
@@ -225,12 +232,7 @@ impl PendingReservation {
                 let discount = rows
                     .iter()
                     .find(|discount| discount.id == applied.discount_id)
-                    .ok_or_else(|| {
-                        laravel::Error::msg(format!(
-                            "discount {} doesn't exist: price the basket again, then reserve",
-                            applied.discount_id
-                        ))
-                    })?;
+                    .ok_or_else(|| gone(applied))?;
                 check_in(
                     current_organization(),
                     discount.organization_id,
@@ -247,10 +249,14 @@ impl PendingReservation {
                     if held.status == RedemptionStatus::Committed {
                         continue;
                     }
-                    // Past its time it expires, as the sweep would. Another code or customer
-                    // gives its use back, then claims its own.
+                    // Past its time it expires, as the sweep would. Another code or customer, or
+                    // a discount out of its window, gives its use back, then claims its own,
+                    // which is refused and leaves it as it was.
                     if !give_back(&held, ReleaseReason::Expired).await? {
-                        if held.code_id == applied.code_id && held.customer == customer {
+                        if held.code_id == applied.code_id
+                            && held.customer == customer
+                            && latest(open(discount.id)?)?.exists().await?
+                        {
                             db::table(REDEMPTIONS)
                                 .filter(col("id").eq(held.id))
                                 .filter(col("status").eq(RedemptionStatus::Reserved))
@@ -320,8 +326,8 @@ impl IntoFuture for PendingReservation {
     }
 }
 
-/// Claim a use of `discount`, in its window, then of `applied`'s code, then of `customer`'s, each
-/// with a conditional update. A refusal names what ran out.
+/// Claim a use of `discount`, in its window, then of `applied`'s code, one of the discount's,
+/// then of `customer`'s, each with a conditional update. A refusal names what ran out.
 async fn claim(
     discount: &Discount,
     applied: &Applied,
@@ -334,40 +340,45 @@ async fn claim(
             .clone()
             .unwrap_or_else(|| discount.title.clone())
     };
-    let row = || db::table(DISCOUNTS).filter(col("id").eq(id));
+    // Without its code, a code's discount would skip the code's limit.
+    if discount.method == DiscountMethod::Code && applied.code_id.is_none() {
+        return Err(gone(applied).into());
+    }
 
-    let claimed = row()
+    let claimed = open(id)?
         .filter(col("max_uses").is_null() | col("uses").lt(col("max_uses")))
-        .filter(col("starts_at").is_null() | col("starts_at").le(clock::now()?))
-        .filter(col("ends_at").is_null() | col("ends_at").gt(clock::now()?))
         .update(values! { uses: col("uses") + 1 })
         .await?;
     if claimed == 0 {
-        let code = code();
-        return Err(if latest(row().filter(col("starts_at").gt(clock::now()?)))?
-            .exists()
-            .await?
-        {
-            Error::NotStarted { code }
-        } else if latest(row().filter(col("ends_at").le(clock::now()?)))?
-            .exists()
-            .await?
-        {
-            Error::Expired { code }
+        let row = db::table(DISCOUNTS).filter(col("id").eq(id));
+        let early = row.clone().filter(col("starts_at").gt(clock::now()?));
+        let ended = row.filter(col("ends_at").le(clock::now()?));
+        let error = if latest(early)?.exists().await? {
+            gone(applied)
+        } else if latest(ended)?.exists().await? {
+            Error::Expired { code: code() }
         } else {
-            Error::UsedUp { code }
-        }
-        .into());
+            Error::UsedUp { code: code() }
+        };
+        return Err(error.into());
     }
 
     if let Some(code_id) = applied.code_id {
-        let claimed = db::table(CODES)
+        let row = db::table(CODES)
             .filter(col("id").eq(code_id))
+            .filter(col("discount_id").eq(id));
+        let claimed = row
+            .clone()
             .filter(col("max_uses").is_null() | col("uses").lt(col("max_uses")))
             .update(values! { uses: col("uses") + 1 })
             .await?;
         if claimed == 0 {
-            return Err(Error::UsedUp { code: code() }.into());
+            return Err(if latest(row)?.exists().await? {
+                Error::UsedUp { code: code() }
+            } else {
+                gone(applied)
+            }
+            .into());
         }
     }
 
@@ -477,6 +488,25 @@ async fn give_back(redemption: &Redemption, reason: ReleaseReason) -> laravel::R
     Ok(true)
 }
 
+/// The row of discount `id` while it's in its window, by the database's clock.
+fn open(id: i64) -> laravel::Result<Builder> {
+    Ok(db::table(DISCOUNTS)
+        .filter(col("id").eq(id))
+        .filter(col("starts_at").is_null() | col("starts_at").le(clock::now()?))
+        .filter(col("ends_at").is_null() | col("ends_at").gt(clock::now()?)))
+}
+
+/// Why `applied` can't be reserved when its discount is gone, or hasn't started: as far as a
+/// customer can tell, a code doesn't exist, and an automatic discount has ended.
+fn gone(applied: &Applied) -> Error {
+    match &applied.code {
+        Some(code) => Error::CodeNotFound { code: code.clone() },
+        None => Error::Expired {
+            code: applied.title.clone(),
+        },
+    }
+}
+
 /// Give a use back to the row `row` names, never below 0.
 async fn give(row: Builder) -> laravel::Result<()> {
     row.filter(col("uses").gt(0))
@@ -485,9 +515,25 @@ async fn give(row: Builder) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Take `source`'s row with an update that changes nothing, so its reserves, commits and releases
+/// run one at a time; it's taken before its discounts'. One that has never reserved has no row,
+/// and nothing to commit or release. On SQLite it makes the transaction's first statement a
+/// write.
+///
+/// What the source holds is then read without a lock: only these change it, and a shared lock
+/// taken before the discounts' would be a gap lock on MySQL, deadlocking with another order's
+/// insert.
+async fn take(source: &Source) -> laravel::Result<()> {
+    db::table(SOURCES)
+        .filter(col("source_type").eq(source.kind.as_str()))
+        .filter(col("source_id").eq(source.id))
+        .update(values! { source_id: col("source_id") })
+        .await?;
+    Ok(())
+}
+
 /// Take `discounts`' rows, in id order, with an update that changes nothing, so every change to a
-/// discount, its codes, its customers' uses and its redemptions waits for the one before. On
-/// SQLite it makes the transaction's first statement a write.
+/// discount, its codes, its customers' uses and its redemptions waits for the one before.
 async fn lock(discounts: &[i64]) -> laravel::Result<()> {
     let mut discounts = discounts.to_vec();
     discounts.sort_unstable();

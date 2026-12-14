@@ -138,7 +138,7 @@ PendingDiscount
     .max_uses_per_customer(i64)  .once_per_customer()
     // the rest
     .title(text)  .combines_with(DiscountClass)   // repeatable
-    .prefix(text)  .length(n)          // bulk only: default none, and 8
+    .prefix(text)  .length(n)          // bulk only: default none, and 10 (8 to 32)
     .create() -> Discount              // or await it; Err(CodeTaken), Err(Invalid)
 
 Discount::find_by_code(code) -> Option<Discount>   // ✓ in the current organization, without case
@@ -220,7 +220,7 @@ Rejected { code, error: Error }                         // ✓ JSON: {"code", "e
 
 ```rust,ignore
 order.reserve_discounts(&Pricing) -> PendingReservation    // .expires_in(impl Into<ExactDuration>)
-    // awaits to Vec<Redemption>; Err(UsedUp), Err(AlreadyUsed), Err(NotStarted), Err(Expired),
+    // awaits to Vec<Redemption>; Err(UsedUp), Err(AlreadyUsed), Err(CodeNotFound), Err(Expired),
     // Err(CustomerRequired), Err(NotInOrganization): nothing was reserved
 order.commit_discounts() -> Vec<Redemption>                // Err(ReservationExpired): none committed
 order.release_discounts() -> Vec<Redemption>               // Reserved or Committed ones; none is Ok(vec![])
@@ -272,7 +272,6 @@ that names the code (or an automatic discount's title):
 | Variant | Status | Customer message |
 | --- | --- | --- |
 | `CodeNotFound { code }` | 422 | SUMMER10 isn't a valid code. |
-| `NotStarted { code }` | 422 | SUMMER10 hasn't started yet. |
 | `Expired { code }` | 422 | SUMMER10 has ended. |
 | `CustomerRequired { code }` | 422 | Sign in to use SUMMER10. |
 | `MinimumSubtotal { code, minimum }` | 422 | Spend $50.00 or more to use SUMMER10. |

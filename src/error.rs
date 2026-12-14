@@ -37,13 +37,6 @@ pub enum Error {
     #[status(422)]
     CodeNotFound { code: String },
 
-    /// The discount's `starts_at` is later than the database's clock.
-    #[error(
-        "{code} hasn't started, so it wasn't applied: wait for its starts_at, or move it with discount.update().starts_at(..)"
-    )]
-    #[status(422)]
-    NotStarted { code: String },
-
     /// The discount's `ends_at` has passed by the database's clock.
     #[error(
         "{code} has ended, so it wasn't applied: take it off the basket, or extend it with discount.update().ends_at(..)"
@@ -133,7 +126,10 @@ pub enum Error {
         "Discount {discount_id} is another organization's, so nothing changed: load the current one's, such as with Discount::find_by_code(..), or call this with no organization current"
     )]
     #[status(404)]
-    NotInOrganization { discount_id: i64 },
+    NotInOrganization {
+        #[serde(skip)]
+        discount_id: i64,
+    },
 
     /// An argument isn't one the call can take. `reason` says what to fix in a customer's words,
     /// such as "A percent must be over 0 and up to 100.", and is the `message` a JSON client gets;
@@ -200,7 +196,6 @@ impl Error {
     pub fn message(&self) -> String {
         match self {
             Self::CodeNotFound { code } => format!("{code} isn't a valid code."),
-            Self::NotStarted { code } => format!("{code} hasn't started yet."),
             Self::Expired { code } => format!("{code} has ended."),
             Self::CustomerRequired { code } => format!("Sign in to use {code}."),
             Self::MinimumSubtotal { code, minimum } => {
@@ -322,7 +317,6 @@ macro_rules! checks {
 
 checks! {
     is_code_not_found => CodeNotFound,
-    is_not_started => NotStarted,
     is_expired => Expired,
     is_customer_required => CustomerRequired,
     is_minimum_subtotal => MinimumSubtotal,
@@ -381,7 +375,8 @@ mod tests {
         );
         assert_eq!(
             Error::NotInOrganization { discount_id: 4 }.body(),
-            json!({ "message": "This discount doesn't exist.", "error": "not_in_organization", "discount_id": 4 })
+            json!({ "message": "This discount doesn't exist.", "error": "not_in_organization" }),
+            "another organization's ids stay in the log"
         );
         assert_eq!(
             Error::DoesntCombine {

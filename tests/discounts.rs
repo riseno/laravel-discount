@@ -284,8 +284,8 @@ async fn every_refusal_writes_nothing() {
                     "10,000 codes",
                 ),
                 (
-                    Discount::bulk("Influencers", 5).percent(10).length(5),
-                    ".length(5)",
+                    Discount::bulk("Influencers", 5).percent(10).length(7),
+                    ".length(7)",
                 ),
                 (
                     Discount::bulk("Influencers", 5).percent(10).length(33),
@@ -356,7 +356,11 @@ async fn bulk_codes_are_unique_single_use_and_carry_the_prefix() {
             let unique: HashSet<&str> = codes.iter().map(|code| code.code.as_str()).collect();
             assert_eq!((codes.len(), unique.len()), (500, 500));
             for code in &codes {
-                assert_eq!((code.code.len(), code.max_uses), (12, Some(1)));
+                assert_eq!(
+                    (code.code.len(), code.max_uses),
+                    (14, Some(1)),
+                    "10 after the prefix"
+                );
                 assert!(code.code.starts_with("INF-"), "{}", code.code);
                 assert_eq!(code.code, code.code.to_uppercase());
             }
@@ -411,7 +415,7 @@ async fn servers_making_bulk_codes_at_once_make_them_all() {
             Box::pin(async move {
                 Discount::bulk(format!("Influencers {i}"), 200)
                     .prefix("INF-")
-                    .length(6)
+                    .length(8)
                     .percent(15)
                     .await
                     .map(|discount| discount.id)

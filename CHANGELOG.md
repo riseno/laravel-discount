@@ -17,6 +17,13 @@ The first version, 0.1.0. The heading becomes `## 0.1.0` when it's released.
 - Safe across servers: conditional updates, CHECKs on every count, locks in discount id order and
   one live redemption per order and discount, run by `tests/distributed.rs` with three servers on
   SQLite, PostgreSQL and MySQL.
+- Hardened by a security review before the release: a reserve checks again that each code is its
+  discount's and each discount is still in its window; one order's reserves, commits and releases
+  take its row in the new `discount_sources` table, so they run one at a time; codes match exactly,
+  not by the database's collation, in a few queries however many a basket has; a code before its
+  `starts_at` is `CodeNotFound` (no `NotStarted`); bulk codes are 8 to 32 characters, 10 by
+  default; a customer is 255 characters at most; and `NotInOrganization` leaves its discount's id
+  out of the JSON.
 - Testing helpers: `testing::basket`, `expire`, `assert_uses` and `assert_redeemed`.
 - The `organization` feature: discounts and codes per laravel-organization organization.
 - Not in this version: gift cards, store credit, a price per currency, a cap on a percent, an

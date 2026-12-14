@@ -237,7 +237,7 @@ async fn every_refusal_is_rejected_by_price_and_an_error_from_apply() {
                 (
                     "early",
                     None,
-                    Error::NotStarted {
+                    Error::CodeNotFound {
                         code: "EARLY".into(),
                     },
                 ),

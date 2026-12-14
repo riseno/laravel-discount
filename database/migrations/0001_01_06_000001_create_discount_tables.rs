@@ -94,6 +94,16 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
         })
         .await?;
 
+    // An order that has reserved: its row is taken first, so one order's reserves, commits and
+    // releases run one at a time, and each reads what the order holds under it.
+    tx.schema()
+        .create("discount_sources", |table| {
+            table.string("source_type");
+            table.big_integer("source_id");
+            table.primary(["source_type", "source_id"]);
+        })
+        .await?;
+
     tx.schema()
         .create("discount_outbox", |table| {
             table.id();

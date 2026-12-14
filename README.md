@@ -86,10 +86,11 @@ pub struct Order {
 impl RedeemsDiscounts for Order {}
 ```
 
-Then `cargo run -- migrate`: the package keeps seven tables, `discounts`, `discount_codes`,
-`discount_items`, `discount_redemptions`, `discount_customer_uses`, `discount_outbox` and
-`discount_inbox`. It needs Laravel Rust 0.3 with a database (SQLite, PostgreSQL or MySQL), and the
-scheduler's cron entry, as reservations expire on a schedule the package registers itself:
+Then `cargo run -- migrate`: the package keeps eight tables, `discounts`, `discount_codes`,
+`discount_items`, `discount_redemptions`, `discount_customer_uses`, `discount_sources`,
+`discount_outbox` and `discount_inbox`. It needs Laravel Rust 0.3 with a database (SQLite,
+PostgreSQL or MySQL), and the scheduler's cron entry, as reservations expire on a schedule the
+package registers itself:
 
 ```text
 * * * * * cd /path/to/your-app && ./your-app schedule:run >> /dev/null 2>&1
@@ -125,14 +126,18 @@ let found = Discount::find_by_code("summer10").await?;    // Option<Discount>, w
   off: two, or none, is `Invalid`, naming them. Every argument is checked before anything is
   written, and the refusal says which and what to give instead.
 - A code is trimmed and kept upper case, so `summer10` finds `SUMMER10`: 1 to 64 letters, digits,
-  `-` and `_`. It's unique in the organization, in any case: `CodeTaken`.
+  `-` and `_`. It's unique in the organization, in any case: `CodeTaken`. Only its case and the
+  spaces around it are ignored: `SÚMMER10` isn't `SUMMER10`, whatever the database's collation.
 - An amount, and a minimum, is in one currency: a basket in another gets `WrongCurrency`. A percent
   applies in any currency. Make a discount for each currency an amount is in.
 - The window is from when it's made, and never ending, unless `.starts_at(..)` and `.ends_at(..)`
-  say. Limits are 1 to 1,000,000,000, and none unless `.max_uses(..)` or
+  say. Before its `starts_at` a code is refused as one that doesn't exist, `CodeNotFound`, so a
+  guess can't find next week's. Limits are 1 to 1,000,000,000, and none unless `.max_uses(..)` or
   `.max_uses_per_customer(..)` says. A limit per customer needs a basket with a customer.
 - Change a title, a window or a limit with the model's `update()`. Lowering `max_uses` below
   `uses` refuses no one who has reserved already.
+- Deleting a discount deletes its codes and redemptions, committed ones too, with no event. To
+  stop one, end it: `ends_at`.
 
 ## Automatic discounts, and buy X get Y
 
@@ -168,7 +173,7 @@ Discount::automatic("Socks on us")
 # use laravel_discount::prelude::*;
 # async fn example() -> laravel::Result<()> {
 let influencers = Discount::bulk("Influencers", 500)      // 500 codes, one use each
-    .prefix("INF-")                                       // INF-7KQ2M9XA, ...
+    .prefix("INF-")                                       // INF-7KQ2M9XA4R, ...
     .percent(15)
     .once_per_customer()                                  // so no one uses two
     .await?;
@@ -179,8 +184,9 @@ let codes = influencers.codes().get().await?;             // Vec<DiscountCode>, 
 - 1 to 10,000 codes a call, made at random from `23456789ABCDEFGHJKMNPQRSTUVWXYZ` (no `0`/`O` or
   `1`/`I`/`L`) and unique in the organization. Codes that collide are made again, up to five
   times, before it gives up with `CodeTaken` and writes nothing.
-- `.length(n)` is the characters after the prefix: 6 to 32, 8 unless it says, and the prefix and
-  length at most 64. Only a bulk discount takes a prefix and a length.
+- `.length(n)` is the characters after the prefix: 8 to 32, 10 unless it says (about 50 bits, so
+  finding one of 10,000 takes about 80 billion guesses), and the prefix and length at most 64.
+  Only a bulk discount takes a prefix and a length.
 - Each code has one use, and `.max_uses(..)` limits them all together.
 
 ## Price a basket
@@ -219,7 +225,14 @@ match Discount::apply("tenoff", &basket).await {          // the code the custom
   to `pricing.discount`, and no line goes below zero. A percent is taken once, of its lines'
   total, and rounded down.
 - A basket it can't price is `Invalid`: a quantity outside 1 to 1,000,000,000, a line in another
-  currency than the basket's, or a unit price below zero.
+  currency than the basket's, a unit price below zero, or a customer over 255 characters.
+- The customer is who limits per customer count: give an id that stays theirs and is no one
+  else's, such as `user.id`, not an email they can change. On MySQL the collation makes ids that
+  differ only in case or accents one customer.
+- `apply` and `rejected` say whether a code exists, so throttle the route a customer types codes
+  into: `.middleware(Throttle::per_minute(10))`, with `laravel::http::middleware::Throttle`.
+- A refusal's `message()` names the code as the customer typed it, upper case: escape it when you
+  put it in HTML.
 - Pricing reads and never writes, so its limits are a hint: reserving is what claims a use.
 - `price` and `apply` take `impl Into<Basket>`: a cart package writes `impl From<&Cart> for Basket`
   and calls `Discount::price(&cart)`.
@@ -278,10 +291,14 @@ match order.commit_discounts().await {
   Reserving again *sets* what the order has: the same discount, code and customer keep their use
   and start the time again, one the pricing no longer has is released, and a new one is claimed.
   A retry never counts twice.
-- Reserve trusts the `Pricing` it's given for the amounts and the basket's conditions: reserve the
-  one the server computed, never one a client sent.
+- Reserve trusts the `Pricing` it's given for the amounts and the basket's conditions: reserve it
+  as `price` returned it on the server, never one a client sent or one changed since. It checks
+  again each discount's window and limits, and that each code is its discount's.
+- One order's reserves, commits and releases run one at a time, on any server: two checkouts of
+  one order with different pricings leave it with the last one's.
 - `commit_discounts` refuses a reservation whose time is up, whether or not the sweep has run:
-  `ReservationExpired`, and none is committed. One committed already is returned as it is.
+  `ReservationExpired`, and none is committed. One committed already is returned as it is. One
+  reserved before the discount ended commits within its time.
 - `order.redemptions()` is a query of its `Reserved` and `Committed` redemptions, and
   `redemption.source::<Order>()` reads the order back.
 
@@ -299,7 +316,8 @@ let expired = Discount::sweep().await?;                   // what `discount:swee
 ```
 
 - A release ends the order's `Reserved` and `Committed` redemptions, and gives each use back
-  exactly once: the discount's, the code's and the customer's.
+  exactly once: the discount's, the code's and the customer's. So a refunded customer can use a
+  once-per-customer code again.
 - `discount:sweep` is scheduled every minute, on every server at once: each reservation past its
   time expires once, whichever server gets there first. Run it by hand with
   `cargo run -- discount:sweep`, which prints `Expired 3 reservations.`
@@ -419,6 +437,8 @@ These are the defaults the package chose. Most can be set; none is a promise you
   is dropped, but a code it already kept out stays `DoesntCombine`.
 - **Pricing doesn't hold a use.** Between `price` and `reserve_discounts` another checkout can take
   the last one, and the reserve says `UsedUp`.
+- **An order's row stays.** `discount_sources` keeps a row for each order that ever reserved, so
+  its reserves, commits and releases take it in turn.
 - **A mass update skips the counts.** `Discount::query().update(..)` and `db::table(..)` on `uses`
   or `discount_redemptions` change them without the conditional updates, and without an event.
   Change them only through reserve, commit, release and the sweep.
@@ -441,8 +461,9 @@ let (first, second) = tokio::join!(
 - A use is claimed with one conditional update, `uses = uses + 1 WHERE max_uses IS NULL OR uses <
   max_uses`, in the discount's window by the database clock; then the code's, then the
   customer's. A CHECK keeps each count from going below zero.
-- Each transaction takes its discounts' rows first, in id order, so reserves, commits, releases and
-  sweeps of one discount queue rather than deadlock, and it's tried again on a deadlock.
+- A reserve, commit or release takes the order's `discount_sources` row first, then its
+  discounts' rows in id order; the sweep takes only the discounts'. So calls on one order or one
+  discount queue rather than deadlock, and a transaction is tried again on a deadlock.
 - A redemption ends once: a conditional update of its status, so a release, a commit and the sweep
   racing on one have one winner, and its uses come back once.
 - `tests/distributed.rs` runs three servers on one database, on SQLite, PostgreSQL and MySQL. A

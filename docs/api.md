@@ -52,9 +52,9 @@ are at the crate root.
 | `.max_uses_per_customer(n)` / `.once_per_customer()` | Uses per customer; `once_per_customer` is `max_uses_per_customer(1)`. A basket needs a customer. Default none. |
 | `.title(text)` | 1 to 255 characters. Default the code. |
 | `.combines_with(DiscountClass)` | Stacks with discounts of that class that name this one's. Repeatable. Default none. |
-| `.prefix(text)` / `.length(n)` | A bulk discount's codes: the prefix, and 6 to 32 characters after it (8 unless it says), 64 at most in all. |
+| `.prefix(text)` / `.length(n)` | A bulk discount's codes: the prefix, and 8 to 32 characters after it (10 unless it says, about 50 bits), 64 at most in all. |
 | `.create()` | Checks every argument, then writes the discount, its items and its codes in one transaction. Or await the builder. |
-| `Discount::find_by_code(code)` | `Option<Discount>` in the current organization, without case. |
+| `Discount::find_by_code(code)` | `Option<Discount>` in the current organization, without case or the spaces around it, and nothing else: not the database collation's accents. |
 | `discount.codes()` / `.items()` / `.redemptions()` | `HasMany` relations: `discount.codes().get().await?`. |
 | `discount.combines_with(DiscountClass)` | Whether it stacks with that class. |
 | `Item::id(id)` / `Item::tag(tag)` | A line by its id, or by one of its tags: exact, with case. `item.matches(&line)` checks one. |
@@ -62,9 +62,11 @@ are at the crate root.
 Exactly one of `.amount`, `.percent`, `.free_shipping` and `.buy(..).get(..)` says what a discount
 takes off, and it sets the class: an amount or a percent with `.on(..)`, and buy X get Y, are
 `Product`; one without `.on(..)` is `Order`; free shipping is `Shipping`. Limits and quantities are
-1 to 1,000,000,000. A refusal is `Invalid`, naming the call; a code in use is `CodeTaken`. Bulk
-codes are made from `23456789ABCDEFGHJKMNPQRSTUVWXYZ` in batches of 500; the ones that collide
-are made again, for five rounds at most, then it's `CodeTaken` and nothing is written.
+1 to 1,000,000,000. Before its `starts_at` a code is `CodeNotFound`, as one that doesn't exist.
+Deleting a discount deletes its codes, items and redemptions, with no event: end it instead. A
+refusal is `Invalid`, naming the call; a code in use is `CodeTaken`. Bulk codes are made from
+`23456789ABCDEFGHJKMNPQRSTUVWXYZ` in batches of 500; the ones that collide are made again, for
+five rounds at most, then it's `CodeTaken` and nothing is written.
 
 ## Pricing
 
@@ -72,7 +74,7 @@ are made again, for five rounds at most, then it's `CodeTaken` and nothing is wr
 | --- | --- |
 | `Basket::new(Currency)` | An empty basket. |
 | `.line(Line)` | Adds a line. |
-| `.customer(id)` | Who it's for, as any `Display`: for limits per customer. |
+| `.customer(id)` | Who it's for, as any `Display`: for limits per customer. An id that stays theirs, such as `user.id`, of 255 characters at most. On MySQL, ids that differ only in case or accents are one customer. |
 | `.code(code)` | Adds a code. Repeatable. |
 | `.in_organization(&Organization)` | Feature `organization`: prices in that organization, for a guest. Default the current one. |
 | `Line::new(id, quantity, unit)` | A line: quantity 1 to 1,000,000,000, a unit price in the basket's currency, zero or more. |
@@ -82,7 +84,8 @@ are made again, for five rounds at most, then it's `CodeTaken` and nothing is wr
 
 Both take `impl Into<Basket>` (a `Basket`, a `&Basket`, or an app's type with `From`), refuse a
 basket they can't price with `Invalid`, and read without writing: a use is only claimed by
-reserving.
+reserving. They price any number of codes in a few queries, and say whether each exists: throttle
+the route a customer types codes into, as `Throttle::per_minute(10)`.
 
 | Type | Fields |
 | --- | --- |
@@ -103,12 +106,16 @@ takes nothing off is `NothingOff`, and an automatic one that takes nothing off i
 
 | Item | Does |
 | --- | --- |
-| `order.reserve_discounts(&pricing)` | A `PendingReservation`; awaited, the order's live `Vec<Redemption>`. Claims each applied discount's use, its code's and its customer's, in one transaction. Again, it sets what the order has. |
+| `order.reserve_discounts(&pricing)` | A `PendingReservation`; awaited, the order's live `Vec<Redemption>`. Claims each applied discount's use, its code's and its customer's, in one transaction. Again, it sets what the order has. Give it the `Pricing` as `price` returned it: it trusts the amounts, and checks each window, limit and code again. |
 | `.expires_in(duration)` | How long it lasts: 1 second to 30 days, as `30.minutes()`. Default `reserve_for`. |
-| `order.commit_discounts()` | Commits every reservation, or none: `ReservationExpired` when one's time is up. Returns the committed redemptions; none is `Ok(vec![])`. |
+| `order.commit_discounts()` | Commits every reservation, or none: `ReservationExpired` when one's time is up. One reserved before its discount ended commits within its time. Returns the committed redemptions; none is `Ok(vec![])`. |
 | `order.release_discounts()` | Releases the `Reserved` and `Committed` redemptions and gives their uses back. Returns them; none is `Ok(vec![])`. |
 | `Discount::sweep()` | Expires the reservations past their time and gives their uses back. Returns how many. |
 | `redemption.source::<Order>()` | `Option<Order>`: the model it belongs to. |
+
+One order's reserves, commits and releases run one at a time, on any server, and the last sets
+what it has. A release gives the customer's use back, so a refunded customer can use a
+once-per-customer code again.
 
 ## Models
 
@@ -180,12 +187,12 @@ one is current is `NotInOrganization`. `Discount::scoped()`, `Scoped<Discount>` 
 `laravel_discount::Error` is `#[non_exhaustive]`. `Error::from_laravel(&error)` finds it in a
 `laravel::Error`, `.message()` is the plain text for a customer and `.code()` the machine name.
 The `DiscountError` trait puts an `is_*()` check on `laravel::Error` for each. A JSON request gets
-`{"message": .., "error": code, ..fields}`; a 500 is left to the app's handler.
+`{"message": .., "error": code, ..fields}`; a 500 is left to the app's handler. A message names
+the code as the customer typed it: escape it in HTML.
 
 | Error (`is_*`) | Fields | HTTP | What to do |
 | --- | --- | --- | --- |
-| `CodeNotFound` (`code_not_found`) | `code` | 422 | Ask the customer to check the code. |
-| `NotStarted` (`not_started`) | `code` | 422 | Wait for `starts_at`, or move it. |
+| `CodeNotFound` (`code_not_found`) | `code` | 422 | Ask the customer to check the code. It's also a code before its `starts_at`. |
 | `Expired` (`expired`) | `code` | 422 | Take the code off the basket, or extend `ends_at`. |
 | `CustomerRequired` (`customer_required`) | `code` | 422 | Ask them to sign in, and give the basket `.customer(..)`. |
 | `MinimumSubtotal` (`minimum_subtotal`) | `code`, `minimum` | 422 | Tell them how much more to spend. |
@@ -198,7 +205,7 @@ The `DiscountError` trait puts an `is_*()` check on `laravel::Error` for each. A
 | `DoesntCombine` (`doesnt_combine`) | `code`, `with` | 409 | Keep the one that saves more, or give each `.combines_with(..)` the other's class. |
 | `ReservationExpired` (`reservation_expired`) | `code` | 409 | Price the basket and reserve again, then commit. |
 | `CodeTaken` (`code_taken`) | `code` | 409 | Pick another code; for bulk, a longer `.length(..)`. |
-| `NotInOrganization` (`not_in_organization`) | `discount_id` | 404 | Use the current organization's discount. |
+| `NotInOrganization` (`not_in_organization`) | `discount_id` (not in the JSON) | 404 | Use the current organization's discount. |
 | `Invalid` (`invalid`) | `message` | 422 | Fix the argument or the basket, as `message` says. |
 | `Config` (`config`) | `setting`, `message` | 500 | Fix the setting. |
 | `Money` (`money`) | laravel-currency's | 422 | An amount the currency can't hold. |
@@ -216,6 +223,7 @@ The `DiscountError` trait puts an `is_*()` check on `laravel::Error` for each. A
 | `discount_items` | `DiscountItem` | unique `(discount_id, role, match_by, value)` |
 | `discount_redemptions` | `Redemption` | unique `active_key`; index `(status, expires_at)`, `(source_type, source_id, status)` |
 | `discount_customer_uses` | each customer's uses of a discount | primary `(discount_id, customer)`; `CHECK (uses >= 0)` |
+| `discount_sources` | each order that has reserved, whose row its reserves, commits and releases take in turn | primary `(source_type, source_id)` |
 | `discount_outbox` | unpublished events | unique `event_id`; index `(published_at, id)` |
 | `discount_inbox` | events a consumer has handled | primary `(consumer, event_id)` |
 

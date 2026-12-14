@@ -8,8 +8,9 @@ use crate::{Discount, Error, PendingDiscount};
 /// The characters of a made code: no `0`, `1`, `I`, `L` or `O`, which read as others.
 const ALPHABET: &str = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 
-/// A made code's characters after its prefix, unless `.length(..)` says.
-const LENGTH: usize = 8;
+/// A made code's characters after its prefix, unless `.length(..)` says: 10 of 31 are about 50
+/// bits, which a throttled guesser doesn't find among 10,000 codes.
+const LENGTH: usize = 10;
 
 /// The most codes one insert writes.
 const BATCH: u64 = 500;
@@ -53,8 +54,8 @@ impl PendingDiscount {
         self
     }
 
-    /// How many characters a bulk discount's codes have after the prefix: 6 to 32, and 8
-    /// unless this says.
+    /// How many characters a bulk discount's codes have after the prefix: 8 to 32, and 10
+    /// unless this says. Fewer would let a guesser find one.
     ///
     /// ```no_run
     /// # use laravel_discount::prelude::*;
@@ -86,10 +87,10 @@ impl PendingDiscount {
             ));
         }
         let length = self.length.unwrap_or(LENGTH);
-        if !(6..=32).contains(&length) {
+        if !(8..=32).contains(&length) {
             return Err(Error::invalid(
-                "A bulk discount's codes have 6 to 32 characters after the prefix.",
-                format!(".length({length}) is out of range: give 6 to 32"),
+                "A bulk discount's codes have 8 to 32 characters after the prefix.",
+                format!(".length({length}) is out of range: give 8 to 32"),
             ));
         }
         let prefix = normalize(self.prefix.as_deref().unwrap_or_default());

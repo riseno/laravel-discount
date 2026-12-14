@@ -53,18 +53,22 @@ impl Discount {
             })
             .collect();
         let mut seen = HashSet::new();
-        for entered in &basket.codes {
-            if !seen.insert(normalize(entered)) {
-                continue;
-            }
-            match DiscountCode::find_in(organization_id, entered).await? {
+        let entered: Vec<&str> = basket
+            .codes
+            .iter()
+            .map(String::as_str)
+            .filter(|entered| seen.insert(normalize(entered)))
+            .collect();
+        let mut found = DiscountCode::find_all_in(organization_id, entered.iter().copied()).await?;
+        for entered in entered {
+            match found.remove(&normalize(entered)) {
                 Some((row, discount)) => candidates.push(Candidate {
                     discount,
-                    code: Some((entered.clone(), row)),
+                    code: Some((entered.to_owned(), row)),
                     items: Vec::new(),
                 }),
                 None => pricing.rejected.push(Rejected {
-                    code: entered.clone(),
+                    code: entered.to_owned(),
                     error: Error::CodeNotFound {
                         code: normalize(entered),
                     },
@@ -143,7 +147,8 @@ impl Discount {
     }
 }
 
-/// The candidates out of their window, by the database's clock.
+/// The candidates out of their window, by the database's clock. A code that hasn't started is
+/// refused as one that doesn't exist, so a guess can't find next week's sale.
 struct Window {
     not_started: Vec<i64>,
     expired: Vec<i64>,
@@ -159,7 +164,7 @@ async fn refusal(
     let discount = &candidate.discount;
     let code = candidate.name().to_owned();
     if window.not_started.contains(&discount.id) {
-        return Ok(Some(Error::NotStarted { code }));
+        return Ok(Some(Error::CodeNotFound { code }));
     }
     if window.expired.contains(&discount.id) {
         return Ok(Some(Error::Expired { code }));
