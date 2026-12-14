@@ -18,7 +18,6 @@ pub(crate) const fn current_organization() -> i64 {
 /// [`Error::NotInOrganization`] when `expected` is an organization and discount `discount_id`, of
 /// `organization_id`, is another's: `0` takes any, as a console command or a job that works
 /// across them does.
-#[allow(dead_code, reason = "step 4 checks reservations with it")]
 pub(crate) fn check_in(expected: i64, organization_id: i64, discount_id: i64) -> Result<(), Error> {
     if expected != 0 && organization_id != expected {
         return Err(Error::NotInOrganization { discount_id });

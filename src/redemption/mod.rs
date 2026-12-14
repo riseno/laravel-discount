@@ -8,5 +8,7 @@ pub(crate) mod config;
 mod redeem;
 
 pub use config::DiscountConfig;
-#[allow(unused_imports, reason = "step 4 fills it")]
 pub use redeem::*;
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -1,6 +1,6 @@
 use laravel::model::Model;
 
-use crate::{Redemption, RedemptionStatus};
+use crate::{PendingReservation, Pricing, Redemption, RedemptionStatus};
 
 /// What a redemption belongs to: the model's table and key, the idempotency key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -89,5 +89,70 @@ pub trait RedeemsDiscounts: Model<Key: SourceKey> {
                 & Redemption::status
                     .is_in([RedemptionStatus::Reserved, RedemptionStatus::Committed]),
         )
+    }
+
+    /// Reserve the discounts `pricing` applied, a use of each, to keep while the order is paid:
+    /// 15 minutes, or [`expires_in`](PendingReservation::expires_in). Reserving again *sets*
+    /// what the order has: the same discount, code and customer keep their use and start the
+    /// time again, one the pricing no longer has is released, and a new one is claimed. Awaits to
+    /// the order's redemptions, in discount id order.
+    ///
+    /// Reserve the pricing the server computed, never one a client sent: it trusts its amounts.
+    ///
+    /// ```no_run
+    /// use laravel_discount::prelude::*;
+    ///
+    /// # async fn example(order: impl RedeemsDiscounts, pricing: Pricing) -> laravel::Result<()> {
+    /// let redemptions = order.reserve_discounts(&pricing).await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Awaited, [`Error::UsedUp`](crate::Error::UsedUp) when a discount or its code has no use
+    /// left, [`AlreadyUsed`](crate::Error::AlreadyUsed) when the customer has used theirs,
+    /// [`NotStarted`](crate::Error::NotStarted) or [`Expired`](crate::Error::Expired) out of its
+    /// window, [`CustomerRequired`](crate::Error::CustomerRequired) for a discount of one use per
+    /// customer and a basket with none, and
+    /// [`NotInOrganization`](crate::Error::NotInOrganization) for another organization's: nothing
+    /// was reserved. [`Invalid`](crate::Error::Invalid) for a time under a second or over 30
+    /// days.
+    fn reserve_discounts(&self, pricing: &Pricing) -> PendingReservation {
+        PendingReservation::new(Source::of(self), self.redemptions(), pricing)
+    }
+
+    /// Commit the order's reservations, such as when it's paid, in one transaction: each one's
+    /// use is kept for good. Returns its redemptions, `Committed`; one committed already is
+    /// returned as it is, and none is `Ok(vec![])`.
+    ///
+    /// ```no_run
+    /// # async fn example(order: impl laravel_discount::RedeemsDiscounts) -> laravel::Result<()> {
+    /// let redeemed = order.commit_discounts().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ReservationExpired`](crate::Error::ReservationExpired) when one of them ran out of
+    /// time, and none is committed: price and reserve again, then commit.
+    fn commit_discounts(&self) -> impl Future<Output = laravel::Result<Vec<Redemption>>> + Send {
+        Redemption::end_all(self.redemptions(), RedemptionStatus::Committed)
+    }
+
+    /// Release the order's redemptions, reserved or committed, such as when it's cancelled or
+    /// refunded, in one transaction: each one's use comes back, once. Returns them, `Released`;
+    /// none is `Ok(vec![])`.
+    ///
+    /// ```no_run
+    /// # async fn example(order: impl laravel_discount::RedeemsDiscounts) -> laravel::Result<()> {
+    /// let released = order.release_discounts().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The database's, when it can't be reached.
+    fn release_discounts(&self) -> impl Future<Output = laravel::Result<Vec<Redemption>>> + Send {
+        Redemption::end_all(self.redemptions(), RedemptionStatus::Released)
     }
 }

@@ -15,7 +15,6 @@ const INBOX: &str = "discount_inbox";
 const LEASE: i64 = 60;
 
 /// Write `event` to the outbox, in the caller's transaction.
-#[allow(dead_code, reason = "step 4 records with it")]
 pub(crate) async fn record<E: DiscountEvent>(event: &E) -> laravel::Result<()> {
     record_all(std::slice::from_ref(event)).await
 }
@@ -38,7 +37,6 @@ pub(crate) async fn record_all<E: DiscountEvent>(events: &[E]) -> laravel::Resul
 }
 
 /// A new event id: a ULID, which sorts by when it was made.
-#[allow(dead_code, reason = "step 4's events take their id from it")]
 pub(crate) fn id() -> String {
     laravel::str::ulid().to_string()
 }
