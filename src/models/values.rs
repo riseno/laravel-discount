@@ -112,7 +112,6 @@ impl Percent {
     }
 
     /// Whether it's a number over 0 and up to 100, as a discount's must be.
-    #[allow(dead_code, reason = "step 2 refuses a percent with it")]
     pub(crate) fn is_valid(&self) -> bool {
         self.0
             .as_deref()
