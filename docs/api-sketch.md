@@ -1,8 +1,17 @@
 # API sketch
 
-Written before the code, as the owner's rule 1 asks. It shows the public API on one screen, the
-concepts it has and the ones it leaves out, and why. The README and `docs/api.md` describe what
-shipped. This sketch stays as the design, and every part of pass 1 builds against it.
+**This is the design from before the code, not the API as shipped.** The README and `docs/api.md`
+describe what shipped, and they win wherever they differ. The sketch shows the public API on one
+screen, the concepts it has and the ones it leaves out, and why. After it, a security review and a
+dogfood shop changed these:
+
+- an order's reserves, commits and releases run one at a time, through the `discount_sources` table;
+- `discount.disable()`, `discount.enable()` and `.disabled()` switch a discount off, and its codes
+  are `CodeNotFound`, as is a code before its `starts_at`;
+- `pricing.displaced()` names the codes `Discount::apply` pushed out;
+- bulk codes are 8 to 32 characters, and a customer is 255 characters at most;
+- `NotInOrganization` leaves the discount's id out of its JSON;
+- `Line::new` takes a quantity of any integer type.
 
 ## The whole package in one screen
 
