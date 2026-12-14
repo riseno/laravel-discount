@@ -10,7 +10,7 @@ use crate::{Basket, DiscountClass, DiscountKind, Error, Line};
 /// It's `Serialize`, for a cart page; it isn't `Deserialize`, so an order reserves the pricing
 /// the server computed, never one a client sent.
 ///
-/// ```ignore
+/// ```no_run
 /// use laravel_discount::prelude::*;
 ///
 /// # async fn example(basket: Basket) -> laravel::Result<()> {
@@ -153,7 +153,6 @@ impl PricedLine {
     }
 }
 
-#[allow(dead_code, reason = "step 3 prices with these")]
 impl Pricing {
     /// The basket at full price, with no discount: [`Error::Invalid`] for a line it can't
     /// price.

@@ -120,7 +120,6 @@ impl Percent {
     }
 
     /// This percent of `money`, rounded down to the minor unit; none is nothing.
-    #[allow(dead_code, reason = "step 3 prices with it")]
     pub(crate) fn of_money(&self, money: Money) -> Result<Money, laravel_currency::Error> {
         if !self.is_some() {
             return Money::zero(money.currency);
