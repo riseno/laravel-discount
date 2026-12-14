@@ -7,7 +7,6 @@ use crate::Error;
 /// earlier on a tie (laravel-currency's `Money::allocate`), so the shares add up to it exactly.
 /// It's capped at what the lines cost in all, so no line goes below zero, and a line that costs
 /// nothing gets nothing.
-#[allow(dead_code, reason = "step 3 allocates with it")]
 pub(crate) fn split(amount: Money, costs: &[Money]) -> Result<Vec<Money>, Error> {
     let zero = Money::zero(amount.currency)?;
     let total = costs

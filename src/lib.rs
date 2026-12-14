@@ -22,8 +22,6 @@ pub use events::{DiscountEvent, DiscountRedeemed, DiscountReleased, Inbox, Outbo
 pub use models::*;
 pub use pricing::*;
 pub use redemption::*;
-#[allow(unused_imports, reason = "step 3 fills rules/")]
-pub use rules::*;
 pub use service_provider::DiscountServiceProvider;
 
 /// What most code needs: `use laravel_discount::prelude::*;`, with laravel-currency's `Money`,
