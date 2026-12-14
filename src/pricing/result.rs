@@ -159,7 +159,8 @@ impl Pricing {
     /// The codes [`Discount::apply`](crate::Discount::apply) pushed out: the basket's that applied
     /// without the code it added and don't with it, as stored, upper case. Each is in
     /// [`rejected`](Self::rejected) with why, such as [`Error::DoesntCombine`]. It's empty from
-    /// [`price`](crate::Discount::price), and when the basket had the code.
+    /// [`price`](crate::Discount::price), and when the basket had the code. The JSON has it as
+    /// `displaced`.
     ///
     /// ```no_run
     /// # fn example(pricing: laravel_discount::Pricing) {

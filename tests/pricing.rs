@@ -554,6 +554,10 @@ async fn apply_names_the_codes_the_new_one_pushed_out() {
                 ["SUMMER10"],
                 "$10 saves more than 10% of $78.99, and NOPE never applied"
             );
+            assert_eq!(
+                serde_json::to_value(&pricing).unwrap()["displaced"],
+                serde_json::json!(["SUMMER10"])
+            );
             assert!(pricing.rejected.iter().any(|r| r.error
                 == Error::DoesntCombine {
                     code: "SUMMER10".into(),

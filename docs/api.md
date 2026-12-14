@@ -92,7 +92,7 @@ the route a customer types codes into, as `Throttle::per_minute(10)`.
 
 | Type | Fields |
 | --- | --- |
-| `Pricing` | `subtotal`, `discount`, `total` (`subtotal - discount`), `free_shipping`, `lines: Vec<PricedLine>` (in the basket's order), `applied: Vec<Applied>` (in the order applied), `rejected: Vec<Rejected>`, `customer`, and `displaced()`: the codes `apply` pushed out (empty from `price`). `Serialize` only. |
+| `Pricing` | `subtotal`, `discount`, `total` (`subtotal - discount`), `free_shipping`, `lines: Vec<PricedLine>` (in the basket's order), `applied: Vec<Applied>` (in the order applied), `rejected: Vec<Rejected>`, `customer`, and `displaced()`: the codes `apply` pushed out (empty from `price`), in the JSON as `displaced`. `Serialize` only. |
 | `PricedLine` | `id`, `quantity`, `unit`, `subtotal`, `discount`, `total`, `discounts: Vec<LineDiscount>` |
 | `LineDiscount` | `discount_id`, `amount` |
 | `Applied` | `discount_id`, `code`, `code_id`, `title`, `kind`, `class`, `amount` |
