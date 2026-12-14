@@ -15,8 +15,8 @@ use crate::{
 
 impl Discount {
     /// Price `basket` with its organization's automatic discounts and the basket's codes: each
-    /// discount in its window, with uses left and its conditions met, the ones that save most
-    /// and combine taken off line by line. A code the basket can't have is in
+    /// discount switched on and in its window, with uses left and its conditions met, the ones
+    /// that save most and combine taken off line by line. A code the basket can't have is in
     /// [`rejected`](Pricing::rejected), with why; an automatic one is left out silently.
     ///
     /// ```no_run
@@ -36,7 +36,14 @@ impl Discount {
     /// the database's error.
     pub async fn price(basket: impl Into<Basket>) -> laravel::Result<Pricing> {
         let basket = basket.into();
-        let mut pricing = Pricing::of(&basket)?;
+        let (mut pricing, held) = Self::candidates(&basket).await?;
+        choose(&basket, &mut pricing, held)?;
+        Ok(pricing)
+    }
+
+    /// `basket` at full price with the codes it can't have refused, and the discounts it can.
+    async fn candidates(basket: &Basket) -> laravel::Result<(Pricing, Vec<Candidate>)> {
+        let mut pricing = Pricing::of(basket)?;
         let organization_id = basket.organization_id();
         let mut candidates: Vec<Candidate> = Self::query()
             .filter(
@@ -76,7 +83,7 @@ impl Discount {
             }
         }
         if candidates.is_empty() {
-            return Ok(pricing);
+            return Ok((pricing, candidates));
         }
 
         let ids: Vec<i64> = candidates.iter().map(|c| c.discount.id).collect();
@@ -101,25 +108,29 @@ impl Discount {
                 .filter(|row| row.discount_id == candidate.discount.id)
                 .cloned()
                 .collect();
-            match refusal(&candidate, &basket, &window).await? {
+            match refusal(&candidate, basket, &window).await? {
                 None => held.push(candidate),
                 Some(error) => candidate.reject(&mut pricing, |_| error),
             }
         }
-        choose(&basket, &mut pricing, held)?;
-        Ok(pricing)
+        Ok((pricing, held))
     }
 
     /// Price `basket` with `code` added, as [`price`](Self::price) does, or say why the basket
     /// can't have it. Other codes the basket can't have stay in
-    /// [`rejected`](Pricing::rejected).
+    /// [`rejected`](Pricing::rejected), and [`displaced`](Pricing::displaced) names the ones
+    /// that applied without `code` and don't with it.
     ///
     /// ```no_run
     /// use laravel_discount::prelude::*;
     ///
     /// # async fn example(basket: Basket) -> laravel::Result<()> {
-    /// match Discount::apply("summer10", &basket).await {
-    ///     Ok(pricing) => { /* show pricing.total */ }
+    /// match Discount::apply("tenoff", &basket).await {
+    ///     Ok(pricing) => {
+    ///         for code in pricing.displaced() {
+    ///             println!("TENOFF applied, {code} removed");
+    ///         }
+    ///     }
     ///     Err(error) if error.is_expired() => { /* say the sale is over */ }
     ///     Err(error) => return Err(error),
     /// }
@@ -135,15 +146,37 @@ impl Discount {
         basket: impl Into<Basket>,
     ) -> laravel::Result<Pricing> {
         let code = code.into();
-        let pricing = Self::price(basket.into().code(code.as_str())).await?;
-        match pricing
-            .rejected
-            .iter()
-            .find(|rejected| normalize(&rejected.code) == normalize(&code))
-        {
-            Some(rejected) => Err(rejected.error.clone().into()),
-            None => Ok(pricing),
+        let new = normalize(&code);
+        let basket = basket.into();
+        let had = basket.codes.iter().any(|entered| normalize(entered) == new);
+        let basket = basket.code(code);
+        let (mut pricing, held) = Self::candidates(&basket).await?;
+        // The basket as it was: without the new code, or as it is when it had the code
+        let mut without = pricing.clone();
+        let others = (held.iter())
+            .filter(|candidate| {
+                had || candidate
+                    .code
+                    .as_ref()
+                    .is_none_or(|(_, row)| row.code != new)
+            })
+            .cloned()
+            .collect();
+        choose(&basket, &mut pricing, held)?;
+        if let Some(rejected) = (pricing.rejected.iter()).find(|r| normalize(&r.code) == new) {
+            return Err(rejected.error.clone().into());
         }
+        choose(&basket, &mut without, others)?;
+        pricing.displaced = (without.applied.into_iter())
+            .filter_map(|applied| applied.code)
+            .filter(|code| {
+                !pricing
+                    .applied
+                    .iter()
+                    .any(|a| a.code.as_ref() == Some(code))
+            })
+            .collect();
+        Ok(pricing)
     }
 }
 
@@ -163,7 +196,7 @@ async fn refusal(
 ) -> laravel::Result<Option<Error>> {
     let discount = &candidate.discount;
     let code = candidate.name().to_owned();
-    if window.not_started.contains(&discount.id) {
+    if discount.disabled || window.not_started.contains(&discount.id) {
         return Ok(Some(Error::CodeNotFound { code }));
     }
     if window.expired.contains(&discount.id) {

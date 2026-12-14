@@ -16,7 +16,7 @@ laravel-discount = "0.1"   # features: organization
 # #[laravel::model::model] pub struct Order { pub id: u64 }
 # impl RedeemsDiscounts for Order {}
 # async fn example(providers: &mut laravel::foundation::Providers, order: Order) -> laravel::Result<()> {
-providers.add(DiscountServiceProvider::new());            // src/app.rs; then `cargo run -- migrate`
+providers.add(DiscountServiceProvider::new());            // src/app.rs; then `laravel migrate`
 
 Discount::code("SUMMER10").percent(10).max_uses(500).await?;
 Discount::code("TENOFF").amount(Money::of("10.00", "USD")?)
@@ -65,6 +65,10 @@ laravel-discount = "0.1"
 # laravel-discount = { version = "0.1", features = ["organization"] }
 ```
 
+`Money`, `Currency` and `Rounding` come with the prelude, so there's nothing else to add. An app
+that names laravel-currency itself gives it the version laravel-discount uses, `"0.1"`, so there's
+one `Money`.
+
 ```rust,no_run
 # use laravel::Application;
 // src/app.rs
@@ -86,11 +90,11 @@ pub struct Order {
 impl RedeemsDiscounts for Order {}
 ```
 
-Then `cargo run -- migrate`: the package keeps eight tables, `discounts`, `discount_codes`,
-`discount_items`, `discount_redemptions`, `discount_customer_uses`, `discount_sources`,
-`discount_outbox` and `discount_inbox`. It needs Laravel Rust 0.3 with a database (SQLite,
-PostgreSQL or MySQL), and the scheduler's cron entry, as reservations expire on a schedule the
-package registers itself:
+Then `laravel migrate`, or `cargo run -- migrate`: the package keeps eight tables, `discounts`,
+`discount_codes`, `discount_items`, `discount_redemptions`, `discount_customer_uses`,
+`discount_sources`, `discount_outbox` and `discount_inbox`. It needs Laravel Rust 0.3 with a
+database (SQLite, PostgreSQL or MySQL), and the scheduler's cron entry, as reservations expire on a
+schedule the package registers itself:
 
 ```text
 * * * * * cd /path/to/your-app && ./your-app schedule:run >> /dev/null 2>&1
@@ -136,8 +140,12 @@ let found = Discount::find_by_code("summer10").await?;    // Option<Discount>, w
   `.max_uses_per_customer(..)` says. A limit per customer needs a basket with a customer.
 - Change a title, a window or a limit with the model's `update()`. Lowering `max_uses` below
   `uses` refuses no one who has reserved already.
+- `discount.disable().await?` switches one off until `discount.enable().await?`, and
+  `.disabled()` makes one that starts off. Its codes are refused as `CodeNotFound`, as before it
+  starts, and an automatic one stops applying. A reservation made before still commits within its
+  time.
 - Deleting a discount deletes its codes and redemptions, committed ones too, with no event. To
-  stop one, end it: `ends_at`.
+  stop one, disable it, or end it with `ends_at`.
 
 ## Automatic discounts, and buy X get Y
 
@@ -209,7 +217,7 @@ for rejected in &pricing.rejected {
 }
 
 match Discount::apply("tenoff", &basket).await {          // the code the customer just typed
-    Ok(pricing) => { /* show pricing.total */ }
+    Ok(pricing) => { /* show pricing.total, and pricing.displaced(): "SUMMER10 removed" */ }
     Err(error) if error.is_minimum_subtotal() => { /* "Spend $50.00 or more to use TENOFF." */ }
     Err(error) => return Err(error),
 }
@@ -220,12 +228,16 @@ match Discount::apply("tenoff", &basket).await {          // the code the custom
   code the basket can't have goes in `pricing.rejected`, with an `Error` whose `message()` a
   customer can read; `apply` adds one code and returns its refusal instead. `pricing.free_shipping`
   says the cart charges no shipping.
+- When the code `apply` adds keeps out one the basket had, it's `Ok`: the earlier one is in
+  `rejected` as `DoesntCombine`, and `pricing.displaced()` names it, so the cart can say "TENOFF
+  applied, SUMMER10 removed".
 - Every amount is whole minor units. A discount is split across its lines in proportion to what
   each still costs, largest remainder first, so the lines add up to the discount and the discounts
   to `pricing.discount`, and no line goes below zero. A percent is taken once, of its lines'
   total, and rounded down.
 - A basket it can't price is `Invalid`: a quantity outside 1 to 1,000,000,000, a line in another
   currency than the basket's, a unit price below zero, or a customer over 255 characters.
+  `Line::new` takes the quantity as any integer type, such as a cart's `u32`.
 - The customer is who limits per customer count: give an id that stays theirs and is no one
   else's, such as `user.id`, not an email they can change. On MySQL the collation makes ids that
   differ only in case or accents one customer.
@@ -254,9 +266,12 @@ Discount::code("SHIPFREE").free_shipping()                                  // a
   `Product`; one without `.on(..)` is `Order`; free shipping is `Shipping`. Two discounts stack
   when each names the other's class, and a discount combines with nothing unless it says.
 - Every discount that holds is a candidate, and they're taken largest saving first (a tie goes to
-  the automatic one, then the older). Each joins only if it combines with every one taken before
-  it; a code left out is `DoesntCombine { with }`, naming the one in its way. Free shipping saves
-  0 here, so it comes last: give it `.combines_with(..)` to stack it.
+  the automatic one, then the older). The saving is what it takes off the basket alone, at full
+  price, before any other discount: with the socks free on two $25 shirts and $6 socks, 20% off
+  ($11.20 of $56) comes before $10 off, though each would take $10 of the $50 left. Each joins only
+  if it combines with every one taken before it; a code left out is `DoesntCombine { with }`, naming
+  the one in its way. Free shipping saves 0 here, so it comes last: give it `.combines_with(..)` to
+  stack it.
 - `Product` discounts are taken off first, then `Order`, then `Shipping`, so a later percent is of
   what the earlier ones left.
 - A code that holds but takes nothing off is `NothingOff`, such as buy X get Y without a full set;
@@ -295,7 +310,8 @@ match order.commit_discounts().await {
   as `price` returned it on the server, never one a client sent or one changed since. It checks
   again each discount's window and limits, and that each code is its discount's.
 - One order's reserves, commits and releases run one at a time, on any server: two checkouts of
-  one order with different pricings leave it with the last one's.
+  one order with different pricings leave it with the last one's, and the other's
+  `Vec<Redemption>` is out of date. Read `order.redemptions()`, or commit, before charging.
 - `commit_discounts` refuses a reservation whose time is up, whether or not the sweep has run:
   `ReservationExpired`, and none is committed. One committed already is returned as it is. One
   reserved before the discount ended commits within its time.
@@ -320,7 +336,8 @@ let expired = Discount::sweep().await?;                   // what `discount:swee
   once-per-customer code again.
 - `discount:sweep` is scheduled every minute, on every server at once: each reservation past its
   time expires once, whichever server gets there first. Run it by hand with
-  `cargo run -- discount:sweep`, which prints `Expired 3 reservations.`
+  `cargo run -- discount:sweep`, which prints `Expired 3 reservations.` on stderr, as the
+  framework's status lines go.
 - Times are the database's: `expires_at`, `starts_at` and `ends_at` are compared with the database
   clock, so servers whose clocks disagree still agree.
 
@@ -357,15 +374,17 @@ sweep.
 # use laravel_discount::prelude::*;
 # #[laravel::model::model] pub struct Order { pub id: u64 }
 # impl RedeemsDiscounts for Order {}
+use laravel::testing::prelude::*;
 use laravel_discount::testing;
 
-# async fn example(order: Order) -> laravel::Result<()> {
+# async fn example(app: Application, order: Order) -> laravel::Result<()> {
 let summer = Discount::code("SUMMER10").percent(10).await?;
-let basket = testing::basket([("TSHIRT", 2, "19.00")]).code("summer10");   // USD lines, no tags
+let basket = testing::basket([("TEE", 2, "25.00", ["shirt"]), ("SOCKS", 1, "6.00", ["socks"])])
+    .code("summer10");                                    // USD; tags are optional
 order.reserve_discounts(&Discount::price(basket).await?).await?;
 testing::assert_uses(&summer, 1).await;
 testing::expire(&order).await;                            // its time is up now
-assert_eq!(Discount::sweep().await?, 1);
+app.command("discount:sweep").await.assert_error_output_contains("Expired 1 reservations.");
 testing::assert_uses(&summer, 0).await;
 # Ok(()) }
 ```
@@ -373,6 +392,43 @@ testing::assert_uses(&summer, 0).await;
 They read the database, so they hold under `laravel::event::fake()` too, and panic with what they
 found (`discount 3 ("SUMMER10") has 2 uses, not 1`). `testing::assert_redeemed(&order,
 &["SUMMER10"])` checks the codes an order committed, in any case.
+
+- `testing::basket` takes lines of one shape: `(id, quantity, price)`, or `(id, quantity, price,
+  tags)` with `vec![..]` when their numbers of tags differ.
+- `discount:sweep` prints on stderr, so check it with `assert_error_output_contains`;
+  `Discount::sweep()` returns how many.
+
+An event is published after the change commits, so publish it before checking, and feed a copy of
+it to the listener to check a second delivery does nothing:
+
+```rust,no_run
+# use laravel_discount::prelude::*;
+# use laravel_discount::Inbox;
+# #[laravel::model::model] pub struct Order { pub id: u64 }
+# impl RedeemsDiscounts for Order {}
+# #[laravel::event::listener(queued)]
+# async fn thank(redeemed: laravel::event::Event<DiscountRedeemed>) -> laravel::Result<()> {
+#     Inbox::once("thank", &redeemed.id, async || Ok(())).await?;
+#     Ok(())
+# }
+use laravel::event;
+use laravel::testing::prelude::*;
+use laravel_discount::{DiscountRedeemed, Outbox};
+
+# async fn example(app: Application, order: Order) -> laravel::Result<()> {
+let events = event::fake();
+order.commit_discounts().await?;                          // or post to the app's pay route
+assert_eq!(Outbox::publish().await?, 1);                  // what the tick does within a second
+events.assert_dispatched_where::<DiscountRedeemed>(|redeemed| {
+    redeemed.code.as_deref() == Some("SUMMER10")
+});
+
+let redeemed = (*events.dispatched::<DiscountRedeemed>()[0]).clone();
+app.listener(thank, redeemed.clone()).await?;
+app.listener(thank, redeemed).await?;                     // delivered again: the inbox skips it
+app.assert_database_count("discount_inbox", 1).await;
+# Ok(()) }
+```
 
 ## Organizations
 

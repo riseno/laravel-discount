@@ -351,9 +351,11 @@ async fn claim(
         .await?;
     if claimed == 0 {
         let row = db::table(DISCOUNTS).filter(col("id").eq(id));
-        let early = row.clone().filter(col("starts_at").gt(clock::now()?));
+        let hidden = row
+            .clone()
+            .filter(col("disabled").eq(true) | col("starts_at").gt(clock::now()?));
         let ended = row.filter(col("ends_at").le(clock::now()?));
-        let error = if latest(early)?.exists().await? {
+        let error = if latest(hidden)?.exists().await? {
             gone(applied)
         } else if latest(ended)?.exists().await? {
             Error::Expired { code: code() }
@@ -488,16 +490,17 @@ async fn give_back(redemption: &Redemption, reason: ReleaseReason) -> laravel::R
     Ok(true)
 }
 
-/// The row of discount `id` while it's in its window, by the database's clock.
+/// The row of discount `id` while it's switched on and in its window, by the database's clock.
 fn open(id: i64) -> laravel::Result<Builder> {
     Ok(db::table(DISCOUNTS)
         .filter(col("id").eq(id))
+        .filter(col("disabled").eq(false))
         .filter(col("starts_at").is_null() | col("starts_at").le(clock::now()?))
         .filter(col("ends_at").is_null() | col("ends_at").gt(clock::now()?)))
 }
 
-/// Why `applied` can't be reserved when its discount is gone, or hasn't started: as far as a
-/// customer can tell, a code doesn't exist, and an automatic discount has ended.
+/// Why `applied` can't be reserved when its discount is gone, disabled, or hasn't started: as far
+/// as a customer can tell, a code doesn't exist, and an automatic discount has ended.
 fn gone(applied: &Applied) -> Error {
     match &applied.code {
         Some(code) => Error::CodeNotFound { code: code.clone() },

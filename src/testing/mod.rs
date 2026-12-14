@@ -23,13 +23,26 @@ use crate::redemption::clock;
 use crate::{Basket, Discount, Line, RedeemsDiscounts, Redemption, RedemptionStatus};
 
 /// A USD basket with no customer and no codes, with a line of each `(id, quantity, unit price)`,
-/// and no tags.
+/// or of each `(id, quantity, unit price, tags)`.
+///
+/// The lines of one call have one shape, so to tag one, give each its tags: as `vec![..]` when
+/// their numbers differ, and `vec![]` for none.
 ///
 /// ```
 /// use laravel_discount::prelude::*;
+/// use laravel_discount::testing;
 ///
-/// let basket = laravel_discount::testing::basket([("TSHIRT", 2, "19.00"), ("MUG", 1, "12.00")]);
+/// let basket = testing::basket([("TSHIRT", 2, "19.00"), ("MUG", 1, "12.00")]);
 /// assert_eq!(basket.lines[1].unit, Money::of("12.00", "USD")?);
+///
+/// let basket = testing::basket([("TEE", 2, "25.00", ["shirt"]), ("SOCKS", 1, "6.00", ["socks"])]);
+/// assert_eq!(basket.lines[1].tags, ["socks"]);
+///
+/// let basket = testing::basket([
+///     ("TEE", 2, "25.00", vec!["shirt", "summer"]),
+///     ("MUG", 1, "12.00", vec![]),
+/// ]);
+/// assert!(basket.lines[1].tags.is_empty());
 /// # Ok::<_, laravel_currency::Error>(())
 /// ```
 ///
@@ -37,16 +50,40 @@ use crate::{Basket, Discount, Line, RedeemsDiscounts, Redemption, RedemptionStat
 ///
 /// When a price isn't a USD amount, such as `"19.999"`.
 #[must_use]
-pub fn basket<'a>(lines: impl IntoIterator<Item = (&'a str, i64, &'a str)>) -> Basket {
+pub fn basket(lines: impl IntoIterator<Item = impl BasketLine>) -> Basket {
     let usd = Currency::of("USD").expect("USD is a currency");
-    lines
-        .into_iter()
-        .fold(Basket::new(usd), |basket, (id, quantity, price)| {
-            let unit = Money::of(price, "USD").unwrap_or_else(|e| {
-                panic!("testing::basket: line {id:?}'s price {price:?} isn't USD: {e}")
-            });
-            basket.line(Line::new(id, quantity, unit))
-        })
+    lines.into_iter().fold(Basket::new(usd), |basket, line| {
+        basket.line(line.into_line())
+    })
+}
+
+/// A line [`basket`] takes: `(id, quantity, unit price)`, or `(id, quantity, unit price, tags)`.
+/// The quantity is any integer type, as [`Line::new`] takes.
+pub trait BasketLine {
+    /// The USD line.
+    fn into_line(self) -> Line;
+}
+
+impl<Q: TryInto<i64>> BasketLine for (&str, Q, &str) {
+    fn into_line(self) -> Line {
+        let (id, quantity, price) = self;
+        (id, quantity, price, [""; 0]).into_line()
+    }
+}
+
+impl<Q, T> BasketLine for (&str, Q, &str, T)
+where
+    Q: TryInto<i64>,
+    T: IntoIterator,
+    T::Item: Into<String>,
+{
+    fn into_line(self) -> Line {
+        let (id, quantity, price, tags) = self;
+        let unit = Money::of(price, "USD").unwrap_or_else(|e| {
+            panic!("testing::basket: line {id:?}'s price {price:?} isn't USD: {e}")
+        });
+        Line::new(id, quantity, unit).tags(tags)
+    }
 }
 
 /// Make the time of `order`'s reservations run out now, by the database's clock: they refuse

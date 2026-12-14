@@ -40,6 +40,8 @@ pub struct Pricing {
     pub rejected: Vec<Rejected>,
     /// The basket's customer.
     pub customer: Option<String>,
+    /// What [`displaced`](Self::displaced) gives.
+    pub(crate) displaced: Vec<String>,
     /// The organization whose discounts it looked at.
     #[serde(skip)]
     pub(crate) organization_id: i64,
@@ -154,6 +156,23 @@ impl PricedLine {
 }
 
 impl Pricing {
+    /// The codes [`Discount::apply`](crate::Discount::apply) pushed out: the basket's that applied
+    /// without the code it added and don't with it, as stored, upper case. Each is in
+    /// [`rejected`](Self::rejected) with why, such as [`Error::DoesntCombine`]. It's empty from
+    /// [`price`](crate::Discount::price), and when the basket had the code.
+    ///
+    /// ```no_run
+    /// # fn example(pricing: laravel_discount::Pricing) {
+    /// for code in pricing.displaced() {
+    ///     println!("{code} removed");
+    /// }
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn displaced(&self) -> &[String] {
+        &self.displaced
+    }
+
     /// The basket at full price, with no discount: [`Error::Invalid`] for a line it can't
     /// price.
     pub(crate) fn of(basket: &Basket) -> Result<Self, Error> {
@@ -176,6 +195,7 @@ impl Pricing {
             applied: Vec::new(),
             rejected: Vec::new(),
             customer: basket.customer.clone(),
+            displaced: Vec::new(),
             organization_id: basket.organization_id(),
         })
     }
@@ -277,12 +297,16 @@ mod tests {
         let usd_basket = || Basket::new(Currency::of("USD").unwrap());
         for basket in [
             usd_basket().line(Line::new("SHIRT", 0, usd("19.99"))),
+            usd_basket().line(Line::new("SHIRT", 1_000_000_001_usize, usd("19.99"))),
+            usd_basket().line(Line::new("SHIRT", u64::MAX, usd("19.99"))),
             usd_basket().line(Line::new("SHIRT", 1, Money::of("19.99", "EUR").unwrap())),
             usd_basket().line(Line::new("SHIRT", 1, usd("-1.00"))),
         ] {
             assert!(matches!(Pricing::of(&basket), Err(Error::Invalid { .. })));
         }
         assert_eq!(Pricing::of(&usd_basket()).unwrap().total, usd("0.00"));
+        let most = usd_basket().line(Line::new("SHIRT", 1_000_000_000_u32, usd("0.01")));
+        assert_eq!(Pricing::of(&most).unwrap().total, usd("10000000.00"));
     }
 
     #[test]

@@ -24,7 +24,12 @@ The first version, 0.1.0. The heading becomes `## 0.1.0` when it's released.
   `starts_at` is `CodeNotFound` (no `NotStarted`); bulk codes are 8 to 32 characters, 10 by
   default; a customer is 255 characters at most; and `NotInOrganization` leaves its discount's id
   out of the JSON.
-- Testing helpers: `testing::basket`, `expire`, `assert_uses` and `assert_redeemed`.
+- From a dogfood shop before the release: `discount.disable()` and `discount.enable()`, and
+  `.disabled()` on the builder, refuse a discount's codes as `CodeNotFound` and stop an automatic
+  one; `pricing.displaced()` names the codes `Discount::apply` pushed out; `Line::new` takes a
+  quantity of any integer type, such as a cart's `u32`.
+- Testing helpers: `testing::basket`, with tags or without, `expire`, `assert_uses` and
+  `assert_redeemed`.
 - The `organization` feature: discounts and codes per laravel-organization organization.
 - Not in this version: gift cards, store credit, a price per currency, a cap on a percent, an
   amount off each item, the cheapest-item rule, customer segments and shipping rates other than

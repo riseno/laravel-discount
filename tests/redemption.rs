@@ -318,6 +318,58 @@ async fn a_discount_out_of_its_window_since_pricing_is_refused() {
 }
 
 #[tokio::test]
+async fn a_disabled_discount_is_refused_until_its_enabled() {
+    let cluster = cluster(1).await;
+    cluster
+        .on(0, async || {
+            let mut summer = Discount::code("SUMMER10").percent(10).await.unwrap();
+            let not_found = Error::CodeNotFound {
+                code: "SUMMER10".into(),
+            };
+            let (early, late) = (order().await, order().await);
+            let pricing = Discount::price(shirt().code("summer10")).await.unwrap();
+            early.reserve_discounts(&pricing).await.unwrap();
+
+            summer.disable().await.unwrap();
+            let refused = Discount::price(shirt().code("summer10")).await.unwrap();
+            assert_eq!(
+                (refused.applied.len(), &refused.rejected[0].error),
+                (0, &not_found)
+            );
+            let applied = Discount::apply("summer10", shirt()).await.unwrap_err();
+            assert_eq!(error(&applied), not_found);
+            let reserved = late.reserve_discounts(&pricing).await.unwrap_err();
+            assert_eq!(error(&reserved), not_found);
+            early.commit_discounts().await.unwrap();
+            assert_uses(&summer, 1).await;
+
+            summer.enable().await.unwrap();
+            late.reserve_discounts(&pricing).await.unwrap();
+            assert_uses(&summer, 2).await;
+
+            let mut sale = Discount::automatic("Winter sale")
+                .percent(10)
+                .disabled()
+                .await
+                .unwrap();
+            assert!(Discount::price(shirt()).await.unwrap().applied.is_empty());
+            sale.enable().await.unwrap();
+            let pricing = Discount::price(shirt()).await.unwrap();
+            assert_eq!(pricing.applied[0].title, "Winter sale");
+            sale.disable().await.unwrap();
+            let refused = order().await.reserve_discounts(&pricing).await.unwrap_err();
+            assert_eq!(
+                error(&refused),
+                Error::Expired {
+                    code: "Winter sale".into()
+                }
+            );
+            assert_uses(&sale, 0).await;
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn a_reservation_past_its_time_refuses_commit_and_is_swept_once() {
     let cluster = cluster(1).await;
     cluster

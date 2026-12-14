@@ -23,6 +23,7 @@ pub async fn migrate(tx: &mut Transaction<'_>) -> laravel::Result<()> {
             table.big_integer("min_quantity").nullable();
             table.timestamp("starts_at").nullable();
             table.timestamp("ends_at").nullable();
+            table.boolean("disabled").default(false);
             table.big_integer("max_uses").nullable();
             table.big_integer("uses").default(0);
             table.big_integer("max_uses_per_customer").nullable();

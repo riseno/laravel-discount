@@ -15,6 +15,7 @@ use crate::{
 
 /// A discount that may apply to a basket: an automatic one, or the one a code of the basket
 /// names, with the code as the basket has it and its row.
+#[derive(Clone)]
 pub(crate) struct Candidate {
     pub(crate) discount: Discount,
     pub(crate) code: Option<(String, DiscountCode)>,

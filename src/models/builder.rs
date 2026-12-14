@@ -53,6 +53,7 @@ pub struct PendingDiscount {
     min_quantity: Option<i64>,
     starts_at: Option<Timestamp>,
     ends_at: Option<Timestamp>,
+    disabled: bool,
     max_uses: Option<i64>,
     max_uses_per_customer: Option<i64>,
     combines_with_product: bool,
@@ -112,6 +113,7 @@ impl PendingDiscount {
             min_quantity: None,
             starts_at: None,
             ends_at: None,
+            disabled: false,
             max_uses: None,
             max_uses_per_customer: None,
             combines_with_product: false,
@@ -256,6 +258,17 @@ impl PendingDiscount {
         self
     }
 
+    /// Made switched off, until [`Discount::enable`]: as [`Discount::disable`] leaves it.
+    ///
+    /// ```no_run
+    /// # use laravel_discount::prelude::*;
+    /// let pending = Discount::code("SUMMER10").percent(10).disabled();
+    /// ```
+    pub fn disabled(mut self) -> Self {
+        self.disabled = true;
+        self
+    }
+
     /// Uses in all, of every code: 1 to 1,000,000,000. There's no limit unless this says.
     ///
     /// ```no_run
@@ -376,6 +389,7 @@ impl PendingDiscount {
                 .min_quantity(self.min_quantity)
                 .starts_at(self.starts_at)
                 .ends_at(self.ends_at)
+                .disabled(self.disabled)
                 .max_uses(self.max_uses)
                 .max_uses_per_customer(self.max_uses_per_customer)
                 .combines_with_product(self.combines_with_product)

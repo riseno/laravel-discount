@@ -20,7 +20,8 @@ is the guide; this is the lookup.
 `DiscountCode`, `DiscountError`, `DiscountKind`, `DiscountMethod`, `DiscountServiceProvider`,
 `Error`, `Item`, `Line`, `PendingDiscount`, `PendingReservation`, `Pricing`, `RedeemsDiscounts`,
 `Redemption` and `RedemptionStatus`, with `laravel::time::ToSpan` (for `30.minutes()`) and
-laravel-currency's `Currency`, `Money` and `Rounding`. The events, `DiscountEvent`, `Inbox`,
+laravel-currency's `Currency`, `Money` and `Rounding`, so an app needs no laravel-currency of its
+own; one that names it gives the version this uses, `"0.1"`. The events, `DiscountEvent`, `Inbox`,
 `Outbox`, `DiscountConfig`, `ReleaseReason`, the pricing result types and the model value types
 are at the crate root.
 
@@ -48,6 +49,7 @@ are at the crate root.
 | `.min_subtotal(Money)` | The least the lines it applies to cost, before any discount. Default none. |
 | `.min_quantity(n)` | The fewest units of the lines it applies to. Default none. |
 | `.starts_at(Timestamp)` / `.ends_at(Timestamp)` | The window, by the database's clock. Default from when it's made, and never ending. |
+| `.disabled()` | Made switched off, until `discount.enable()`. A discount is on unless this says. |
 | `.max_uses(n)` | Uses in all, reserved and committed. Default none. |
 | `.max_uses_per_customer(n)` / `.once_per_customer()` | Uses per customer; `once_per_customer` is `max_uses_per_customer(1)`. A basket needs a customer. Default none. |
 | `.title(text)` | 1 to 255 characters. Default the code. |
@@ -57,16 +59,17 @@ are at the crate root.
 | `Discount::find_by_code(code)` | `Option<Discount>` in the current organization, without case or the spaces around it, and nothing else: not the database collation's accents. |
 | `discount.codes()` / `.items()` / `.redemptions()` | `HasMany` relations: `discount.codes().get().await?`. |
 | `discount.combines_with(DiscountClass)` | Whether it stacks with that class. |
+| `discount.disable()` / `discount.enable()` | Switches it off, or back on. Off, its codes are `CodeNotFound` at `price`, `apply` and reserve, and an automatic one doesn't apply and is `Expired` at reserve. A reservation made before still commits within its time. |
 | `Item::id(id)` / `Item::tag(tag)` | A line by its id, or by one of its tags: exact, with case. `item.matches(&line)` checks one. |
 
 Exactly one of `.amount`, `.percent`, `.free_shipping` and `.buy(..).get(..)` says what a discount
 takes off, and it sets the class: an amount or a percent with `.on(..)`, and buy X get Y, are
 `Product`; one without `.on(..)` is `Order`; free shipping is `Shipping`. Limits and quantities are
-1 to 1,000,000,000. Before its `starts_at` a code is `CodeNotFound`, as one that doesn't exist.
-Deleting a discount deletes its codes, items and redemptions, with no event: end it instead. A
-refusal is `Invalid`, naming the call; a code in use is `CodeTaken`. Bulk codes are made from
-`23456789ABCDEFGHJKMNPQRSTUVWXYZ` in batches of 500; the ones that collide are made again, for
-five rounds at most, then it's `CodeTaken` and nothing is written.
+1 to 1,000,000,000. Before its `starts_at`, and while it's disabled, a code is `CodeNotFound`, as
+one that doesn't exist. Deleting a discount deletes its codes, items and redemptions, with no event:
+disable it or end it instead. A refusal is `Invalid`, naming the call; a code in use is `CodeTaken`.
+Bulk codes are made from `23456789ABCDEFGHJKMNPQRSTUVWXYZ` in batches of 500; the ones that collide
+are made again, for five rounds at most, then it's `CodeTaken` and nothing is written.
 
 ## Pricing
 
@@ -77,10 +80,10 @@ five rounds at most, then it's `CodeTaken` and nothing is written.
 | `.customer(id)` | Who it's for, as any `Display`: for limits per customer. An id that stays theirs, such as `user.id`, of 255 characters at most. On MySQL, ids that differ only in case or accents are one customer. |
 | `.code(code)` | Adds a code. Repeatable. |
 | `.in_organization(&Organization)` | Feature `organization`: prices in that organization, for a guest. Default the current one. |
-| `Line::new(id, quantity, unit)` | A line: quantity 1 to 1,000,000,000, a unit price in the basket's currency, zero or more. |
+| `Line::new(id, quantity, unit)` | A line: quantity 1 to 1,000,000,000, as any integer type (`u32`, `u64`, `usize`, `i64`, ..), a unit price in the basket's currency, zero or more. |
 | `.tags(tags)` | The line's tags, for `Item::tag`. |
 | `Discount::price(basket)` | `Pricing` with the automatic discounts and the basket's codes. Never `Err` over a code: a refused one is in `.rejected`. |
-| `Discount::apply(code, basket)` | `Discount::price` with one more code, and `Err` with its refusal when it doesn't apply. |
+| `Discount::apply(code, basket)` | `Discount::price` with one more code, and `Err` with its refusal when it doesn't apply. When it applies and pushes out codes the basket had, it's `Ok`, and `pricing.displaced()` names them: the ones that applied without `code` and don't with it, upper case, each in `rejected` with why (`DoesntCombine`). None when the basket had `code` already. |
 
 Both take `impl Into<Basket>` (a `Basket`, a `&Basket`, or an app's type with `From`), refuse a
 basket they can't price with `Invalid`, and read without writing: a use is only claimed by
@@ -89,18 +92,20 @@ the route a customer types codes into, as `Throttle::per_minute(10)`.
 
 | Type | Fields |
 | --- | --- |
-| `Pricing` | `subtotal`, `discount`, `total` (`subtotal - discount`), `free_shipping`, `lines: Vec<PricedLine>` (in the basket's order), `applied: Vec<Applied>` (in the order applied), `rejected: Vec<Rejected>`, `customer`. `Serialize` only. |
+| `Pricing` | `subtotal`, `discount`, `total` (`subtotal - discount`), `free_shipping`, `lines: Vec<PricedLine>` (in the basket's order), `applied: Vec<Applied>` (in the order applied), `rejected: Vec<Rejected>`, `customer`, and `displaced()`: the codes `apply` pushed out (empty from `price`). `Serialize` only. |
 | `PricedLine` | `id`, `quantity`, `unit`, `subtotal`, `discount`, `total`, `discounts: Vec<LineDiscount>` |
 | `LineDiscount` | `discount_id`, `amount` |
 | `Applied` | `discount_id`, `code`, `code_id`, `title`, `kind`, `class`, `amount` |
 | `Rejected` | `code`, `error: Error`. JSON: the error's body with `code`. |
 
 Every discount that holds is a candidate, taken largest saving first (a tie goes to the automatic
-one, then the lower id). Each joins only if it combines with every one taken before it, both ways; a
-code left out is `DoesntCombine`. Free shipping saves 0. The chosen apply `Product`, then `Order`,
-then `Shipping`, each of what the earlier ones left. A percent is of its lines' total, rounded
-down; a discount is split across its lines in proportion, largest remainder first. A code that
-takes nothing off is `NothingOff`, and an automatic one that takes nothing off is left out.
+one, then the lower id). The saving is what it takes off the basket alone, at full price, before any
+other discount, so a percent of the whole basket can come before an amount that would take as much
+of what the others leave. Each joins only if it combines with every one taken before it, both ways;
+a code left out is `DoesntCombine`. Free shipping saves 0. The chosen apply `Product`, then `Order`,
+then `Shipping`, each of what the earlier ones left. A percent is of its lines' total, rounded down;
+a discount is split across its lines in proportion, largest remainder first. A code that takes
+nothing off is `NothingOff`, and an automatic one that takes nothing off is left out.
 
 ## Redemption
 
@@ -113,15 +118,16 @@ takes nothing off is `NothingOff`, and an automatic one that takes nothing off i
 | `Discount::sweep()` | Expires the reservations past their time and gives their uses back. Returns how many. |
 | `redemption.source::<Order>()` | `Option<Order>`: the model it belongs to. |
 
-One order's reserves, commits and releases run one at a time, on any server, and the last sets
-what it has. A release gives the customer's use back, so a refunded customer can use a
-once-per-customer code again.
+One order's reserves, commits and releases run one at a time, on any server, and the last sets what
+it has: when two checkouts of one order race, an earlier reserve's `Vec<Redemption>` may be
+replaced, so read `order.redemptions()`, or commit, before charging. A release gives the customer's
+use back, so a refunded customer can use a once-per-customer code again.
 
 ## Models
 
 | Model | Key fields |
 | --- | --- |
-| `Discount` | `id`, `organization_id`, `title`, `method`, `kind`, `class`, `amount_off: OptionalMoney`, `percent_off: Percent`, `buy_quantity`, `get_quantity`, `min_subtotal: OptionalMoney`, `min_quantity`, `starts_at`, `ends_at`, `max_uses`, `uses`, `max_uses_per_customer`, `combines_with_product`, `combines_with_order`, `combines_with_shipping`, `codes`, `items`, `redemptions` |
+| `Discount` | `id`, `organization_id`, `title`, `method`, `kind`, `class`, `amount_off: OptionalMoney`, `percent_off: Percent`, `buy_quantity`, `get_quantity`, `min_subtotal: OptionalMoney`, `min_quantity`, `starts_at`, `ends_at`, `max_uses`, `uses`, `max_uses_per_customer`, `disabled`, `combines_with_product`, `combines_with_order`, `combines_with_shipping`, `codes`, `items`, `redemptions` |
 | `DiscountCode` | `id`, `discount_id`, `organization_id`, `code` (upper case), `max_uses` (1 for bulk), `uses` |
 | `DiscountItem` | `id`, `discount_id`, `role: ItemRole`, `item: Item` (`match_by`, `value`) |
 | `Redemption` | `id`, `discount_id`, `code_id`, `code`, `customer`, `source_type`, `source_id`, `status`, `amount`, `expires_at`, `active_key` |
@@ -160,7 +166,7 @@ event, and is how a listener marked `#[listener(queued)]` survives a second deli
 
 | Command | Does |
 | --- | --- |
-| `discount:sweep` | Expires reservations past their time (`Discount::sweep`). Prints `Expired N reservations.` Scheduled every minute. |
+| `discount:sweep` | Expires reservations past their time (`Discount::sweep`). Prints `Expired N reservations.` on stderr: check it with `assert_error_output_contains`. Scheduled every minute. |
 
 ## Organizations
 
@@ -177,10 +183,17 @@ one is current is `NotInOrganization`. `Discount::scoped()`, `Scoped<Discount>` 
 
 | Function | Does |
 | --- | --- |
-| `basket([(id, quantity, "19.00")])` | A USD basket of untagged lines. |
+| `basket([(id, quantity, "19.00")])` | A USD basket of untagged lines: any integer quantity. |
+| `basket([(id, quantity, "19.00", ["tag"])])` | The same with tags. One call's lines have one shape: give each its tags, `vec![..]` when their numbers differ and `vec![]` for none. |
 | `expire(&order).await` | The order's reservations' time is up now, for the sweep or a commit. |
 | `assert_uses(&discount, n).await` | Panics unless the discount has `n` uses. |
 | `assert_redeemed(&order, &["CODE"]).await` | Panics unless the codes the order committed are these, in any order and case. |
+
+An event reaches a listener once it's published: under `event::fake()`, call `Outbox::publish()`
+before `events.assert_dispatched::<DiscountRedeemed>()`. To feed a listener the event, as
+`app.listener(listener, event)` takes it, copy it out of the fake:
+`(*events.dispatched::<DiscountRedeemed>()[0]).clone()`. The README's
+[Test your app](../README.md#test-your-app) has the whole test.
 
 ## Errors
 
@@ -192,8 +205,8 @@ the code as the customer typed it: escape it in HTML.
 
 | Error (`is_*`) | Fields | HTTP | What to do |
 | --- | --- | --- | --- |
-| `CodeNotFound` (`code_not_found`) | `code` | 422 | Ask the customer to check the code. It's also a code before its `starts_at`. |
-| `Expired` (`expired`) | `code` | 422 | Take the code off the basket, or extend `ends_at`. |
+| `CodeNotFound` (`code_not_found`) | `code` | 422 | Ask the customer to check the code. It's also a code before its `starts_at`, or of a disabled discount. |
+| `Expired` (`expired`) | `code` | 422 | Take the code off the basket, or extend `ends_at`. At reserve, it's also an automatic discount disabled since it was priced. |
 | `CustomerRequired` (`customer_required`) | `code` | 422 | Ask them to sign in, and give the basket `.customer(..)`. |
 | `MinimumSubtotal` (`minimum_subtotal`) | `code`, `minimum` | 422 | Tell them how much more to spend. |
 | `MinimumQuantity` (`minimum_quantity`) | `code`, `minimum` | 422 | Tell them how many more items. |

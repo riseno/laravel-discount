@@ -7,7 +7,7 @@ use common::{cluster, error, usd};
 use laravel::db::{self, col, values};
 use laravel::time::{Timestamp, ToSpan};
 use laravel_discount::prelude::*;
-use laravel_discount::{DiscountItem, ItemRole, Percent};
+use laravel_discount::{DiscountItem, ItemRole, Percent, testing};
 
 /// $78.99 in 3 lines: 2 shirts at $25.00, a hat at $19.99, 3 socks at $3.00.
 fn basket() -> Basket {
@@ -525,6 +525,90 @@ async fn the_largest_saving_is_chosen_and_others_join_when_they_combine() {
                 .unwrap();
             assert!(pricing.free_shipping);
             assert_eq!(codes(&pricing), [Some("FIFTH"), Some("SHIP")]);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn apply_names_the_codes_the_new_one_pushed_out() {
+    let cluster = cluster(1).await;
+    cluster
+        .on(0, async || {
+            let summer = percent("Summer", DiscountClass::Order, 10).await;
+            code(&summer, "SUMMER10").await;
+            let ten = amount("Ten off", DiscountClass::Order, "10.00").await;
+            code(&ten, "TENOFF").await;
+            let cart = || basket().code("summer10").code("nope");
+            assert!(
+                Discount::price(cart())
+                    .await
+                    .unwrap()
+                    .displaced()
+                    .is_empty()
+            );
+
+            let pricing = Discount::apply("tenoff", cart()).await.unwrap();
+            assert_eq!(codes(&pricing), [Some("TENOFF")]);
+            assert_eq!(
+                pricing.displaced(),
+                ["SUMMER10"],
+                "$10 saves more than 10% of $78.99, and NOPE never applied"
+            );
+            assert!(pricing.rejected.iter().any(|r| r.error
+                == Error::DoesntCombine {
+                    code: "SUMMER10".into(),
+                    with: "TENOFF".into()
+                }));
+
+            let again = Discount::apply("TenOff", cart().code("tenoff"))
+                .await
+                .unwrap();
+            assert!(again.displaced().is_empty(), "the basket had it");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn the_saving_is_measured_on_the_basket_alone() {
+    let cluster = cluster(1).await;
+    cluster
+        .on(0, async || {
+            Discount::code("TENOFF")
+                .amount(usd("10.00"))
+                .min_subtotal(usd("50.00"))
+                .combines_with(DiscountClass::Product)
+                .await
+                .unwrap();
+            Discount::code("WINTER20")
+                .percent(20)
+                .combines_with(DiscountClass::Product)
+                .await
+                .unwrap();
+            Discount::automatic("Socks on us")
+                .buy(2, [Item::tag("shirt")])
+                .get(1, [Item::tag("socks")])
+                .combines_with(DiscountClass::Order)
+                .await
+                .unwrap();
+            let basket = testing::basket([
+                ("TEE", 2, "25.00", ["shirt"]),
+                ("SOCKS", 1, "6.00", ["socks"]),
+            ]);
+            let pricing = Discount::price(basket.code("tenoff").code("winter20"))
+                .await
+                .unwrap();
+            assert_eq!(
+                (codes(&pricing), pricing.total),
+                (vec![None, Some("WINTER20")], usd("40.00")),
+                "20% of $56 saves more than $10, though each takes $10 of the $50 the socks leave"
+            );
+            assert_eq!(
+                pricing.rejected[0].error,
+                Error::DoesntCombine {
+                    code: "TENOFF".into(),
+                    with: "WINTER20".into()
+                }
+            );
         })
         .await;
 }

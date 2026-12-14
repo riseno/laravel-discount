@@ -111,6 +111,9 @@ pub struct Discount {
     pub starts_at: Option<Timestamp>,
     /// When it ends, by the database's clock: `None` is never.
     pub ends_at: Option<Timestamp>,
+    /// Whether it's switched off: [`disable`](Self::disable) and [`enable`](Self::enable) set it.
+    #[default]
+    pub disabled: bool,
     /// Uses in all, of every code: `None` is no limit.
     pub max_uses: Option<i64>,
     /// Its redemptions that are `Reserved` or `Committed`.
@@ -167,5 +170,37 @@ impl Discount {
             DiscountClass::Order => self.combines_with_order,
             DiscountClass::Shipping => self.combines_with_shipping,
         }
+    }
+
+    /// Switch it off until [`enable`](Self::enable): its codes are refused as
+    /// [`CodeNotFound`](crate::Error::CodeNotFound), as before it starts, and an automatic one
+    /// stops applying. A reservation made before still commits within its time.
+    ///
+    /// ```no_run
+    /// # async fn example(mut discount: laravel_discount::Discount) -> laravel::Result<()> {
+    /// discount.disable().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// When the database fails.
+    pub async fn disable(&mut self) -> laravel::Result<()> {
+        self.update().disabled(true).await
+    }
+
+    /// Switch it back on after [`disable`](Self::disable).
+    ///
+    /// ```no_run
+    /// # async fn example(mut discount: laravel_discount::Discount) -> laravel::Result<()> {
+    /// discount.enable().await?;
+    /// # Ok(()) }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// When the database fails.
+    pub async fn enable(&mut self) -> laravel::Result<()> {
+        self.update().disabled(false).await
     }
 }

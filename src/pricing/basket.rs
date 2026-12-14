@@ -202,19 +202,23 @@ pub struct Line {
 }
 
 impl Line {
-    /// `quantity` of `id` at `unit` each, with no tags.
+    /// `quantity` of `id` at `unit` each, with no tags. The quantity is any integer type, such as
+    /// a cart's `u32`, `u64` or `usize`: one outside 1 to 1,000,000,000 is `Invalid` when the
+    /// basket is priced.
     ///
     /// ```
     /// use laravel_discount::prelude::*;
     ///
-    /// let line = Line::new("MUG", 3, Money::of("12.00", "USD")?);
+    /// let quantity: u32 = 3;
+    /// let line = Line::new("MUG", quantity, Money::of("12.00", "USD")?);
     /// # Ok::<_, laravel_currency::Error>(())
     /// ```
     #[must_use]
-    pub fn new(id: impl Into<String>, quantity: i64, unit: Money) -> Self {
+    pub fn new(id: impl Into<String>, quantity: impl TryInto<i64>, unit: Money) -> Self {
         Self {
             id: id.into(),
-            quantity,
+            // Too large for an i64 is too many, which check refuses
+            quantity: quantity.try_into().unwrap_or(i64::MAX),
             unit,
             tags: Vec::new(),
         }
