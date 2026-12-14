@@ -84,7 +84,7 @@ impl Discount {
             expired: ids_where(col("ends_at").le(clock::now()?)).await?,
         };
         let items = DiscountItem::query()
-            .filter(DiscountItem::discount_id.is_in(ids.clone()))
+            .filter(DiscountItem::discount_id.is_in(ids))
             .get()
             .await?;
         let mut held = Vec::new();
