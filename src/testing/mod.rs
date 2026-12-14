@@ -1,3 +1,176 @@
-//! Helpers for an application's tests. Step 4 (redemption, limits, sweep, events and testing)
-//! writes them: `basket`, `expire`, `assert_uses` and `assert_redeemed`. See
-//! `docs/api-sketch.md`, "Testing".
+//! Helpers for the application's tests: a basket, an order whose reservations ran out, and checks
+//! of a discount's uses and an order's redemptions. They read the database, so they hold under
+//! `event::fake()`, and they panic with what they found, as assertions do.
+//!
+//! ```no_run
+//! use laravel_discount::prelude::*;
+//! use laravel_discount::testing;
+//!
+//! # async fn example(order: impl RedeemsDiscounts, pricing: Pricing, discount: Discount) -> laravel::Result<()> {
+//! let basket = testing::basket([("TSHIRT", 2, "19.00")]);
+//! order.reserve_discounts(&pricing).await?;
+//! testing::assert_uses(&discount, 1).await;
+//! testing::expire(&order).await;
+//! assert_eq!(Discount::sweep().await?, 1);
+//! testing::assert_uses(&discount, 0).await;
+//! # Ok(()) }
+//! ```
+
+use laravel::db::values;
+use laravel_currency::{Currency, Money};
+
+use crate::redemption::clock;
+use crate::{Basket, Discount, Line, RedeemsDiscounts, Redemption, RedemptionStatus};
+
+/// A USD basket with no customer and no codes, with a line of each `(id, quantity, unit price)`,
+/// and no tags.
+///
+/// ```
+/// use laravel_discount::prelude::*;
+///
+/// let basket = laravel_discount::testing::basket([("TSHIRT", 2, "19.00"), ("MUG", 1, "12.00")]);
+/// assert_eq!(basket.lines[1].unit, Money::of("12.00", "USD")?);
+/// # Ok::<_, laravel_currency::Error>(())
+/// ```
+///
+/// # Panics
+///
+/// When a price isn't a USD amount, such as `"19.999"`.
+#[must_use]
+pub fn basket<'a>(lines: impl IntoIterator<Item = (&'a str, i64, &'a str)>) -> Basket {
+    let usd = Currency::of("USD").expect("USD is a currency");
+    lines
+        .into_iter()
+        .fold(Basket::new(usd), |basket, (id, quantity, price)| {
+            let unit = Money::of(price, "USD").unwrap_or_else(|e| {
+                panic!("testing::basket: line {id:?}'s price {price:?} isn't USD: {e}")
+            });
+            basket.line(Line::new(id, quantity, unit))
+        })
+}
+
+/// Make the time of `order`'s reservations run out now, by the database's clock: they refuse
+/// to commit, and [`Discount::sweep`] expires them.
+///
+/// ```no_run
+/// # async fn example(order: impl laravel_discount::RedeemsDiscounts) {
+/// laravel_discount::testing::expire(&order).await;
+/// # }
+/// ```
+///
+/// # Panics
+///
+/// When its redemptions can't be written.
+pub async fn expire(order: &impl RedeemsDiscounts) {
+    let ended = clock::later(-1).unwrap_or_else(|e| panic!("testing::expire has no database: {e}"));
+    order
+        .redemptions()
+        .filter(Redemption::status.eq(RedemptionStatus::Reserved))
+        .update_values(values! { expires_at: ended })
+        .await
+        .unwrap_or_else(|e| panic!("testing::expire couldn't write the reservations: {e}"));
+}
+
+/// Check `discount` has `uses` uses held, reserved or committed, as its row says now.
+///
+/// ```no_run
+/// # async fn example(discount: laravel_discount::Discount) {
+/// laravel_discount::testing::assert_uses(&discount, 1).await;
+/// # }
+/// ```
+///
+/// # Panics
+///
+/// When it has another number, or is gone, or can't be read.
+pub async fn assert_uses(discount: &Discount, uses: i64) {
+    let now = Discount::query()
+        .filter(Discount::id.eq(discount.id))
+        .first()
+        .await
+        .unwrap_or_else(|e| panic!("discount {} can't be read: {e}", discount.id))
+        .unwrap_or_else(|| panic!("discount {} is gone", discount.id));
+    assert_eq!(
+        now.uses, uses,
+        "discount {} ({:?}) has {} uses, not {uses}",
+        discount.id, discount.title, now.uses
+    );
+}
+
+/// Check the codes `order` committed are `codes`, in any order and any case. An automatic
+/// discount has no code, so check it with [`assert_uses`].
+///
+/// ```no_run
+/// # async fn example(order: impl laravel_discount::RedeemsDiscounts) {
+/// laravel_discount::testing::assert_redeemed(&order, &["SUMMER10"]).await;
+/// # }
+/// ```
+///
+/// # Panics
+///
+/// When it committed others, or its redemptions can't be read.
+pub async fn assert_redeemed(order: &impl RedeemsDiscounts, codes: &[&str]) {
+    let mut redeemed: Vec<String> = order
+        .redemptions()
+        .filter(Redemption::status.eq(RedemptionStatus::Committed))
+        .pluck(Redemption::code)
+        .await
+        .unwrap_or_else(|e| panic!("the order's redemptions can't be read: {e}"))
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut codes: Vec<String> = codes.iter().map(|code| code.to_uppercase()).collect();
+    redeemed.sort();
+    codes.sort();
+    assert_eq!(
+        redeemed, codes,
+        "the order committed {redeemed:?}, not {codes:?}"
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::{cluster, order};
+    use crate::redemption::tests::{automatic, coded, pricing};
+
+    #[tokio::test]
+    async fn the_checks_read_what_reserve_commit_and_expire_did() {
+        let cluster = cluster(1).await;
+        cluster
+            .on(0, async || {
+                let (summer, code) = coded("SUMMER10").await;
+                let order = order().await;
+                let pricing = pricing(&basket([("TSHIRT", 2, "19.00")]), &[(&summer, Some(&code))]);
+                order.reserve_discounts(&pricing).await.unwrap();
+                assert_uses(&summer, 1).await;
+                assert_redeemed(&order, &[]).await;
+
+                expire(&order).await;
+                assert!(order.commit_discounts().await.is_err());
+                assert_eq!(Discount::sweep().await.unwrap(), 1);
+                assert_uses(&summer, 0).await;
+
+                order.reserve_discounts(&pricing).await.unwrap();
+                order.commit_discounts().await.unwrap();
+                assert_redeemed(&order, &["summer10"]).await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    #[should_panic(expected = "(\"Summer sale\") has 0 uses, not 1")]
+    async fn a_failed_check_says_what_it_found() {
+        let cluster = cluster(1).await;
+        cluster
+            .on(0, async || {
+                assert_uses(&automatic("Summer sale").await, 1).await
+            })
+            .await;
+    }
+
+    #[test]
+    #[should_panic(expected = "line \"MUG\"'s price \"1.999\" isn't USD")]
+    fn a_basket_refuses_a_price_it_cant_read() {
+        let _ = basket([("MUG", 1, "1.999")]);
+    }
+}

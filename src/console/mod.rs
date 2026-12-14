@@ -1,7 +1,11 @@
-//! The package's console commands. Step 4 adds `discount:sweep` here, in `sweep.rs`, which runs
-//! `Discount::sweep()` and is scheduled every minute.
+//! The package's console commands: `discount:sweep`, which runs `Discount::sweep()` and is
+//! scheduled every minute.
 
 use laravel::container::Registrar;
 
+mod sweep;
+
 /// Register the commands and their schedule.
-pub(crate) fn register(_app: &mut Registrar) {}
+pub(crate) fn register(app: &mut Registrar) {
+    sweep::register(app);
+}

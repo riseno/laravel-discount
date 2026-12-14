@@ -34,7 +34,6 @@ pub struct DiscountConfig {
 }
 
 impl DiscountConfig {
-    #[allow(dead_code, reason = "step 4 reserves with it")]
     pub(crate) fn current() -> Self {
         laravel::config().section::<Self>().clone()
     }
