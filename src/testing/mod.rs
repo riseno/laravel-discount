@@ -131,16 +131,16 @@ pub async fn assert_redeemed(order: &impl RedeemsDiscounts, codes: &[&str]) {
 mod tests {
     use super::*;
     use crate::common::{cluster, order};
-    use crate::redemption::tests::{automatic, coded, pricing};
 
     #[tokio::test]
     async fn the_checks_read_what_reserve_commit_and_expire_did() {
         let cluster = cluster(1).await;
         cluster
             .on(0, async || {
-                let (summer, code) = coded("SUMMER10").await;
+                let summer = Discount::code("SUMMER10").percent(10).await.unwrap();
                 let order = order().await;
-                let pricing = pricing(&basket([("TSHIRT", 2, "19.00")]), &[(&summer, Some(&code))]);
+                let basket = basket([("TSHIRT", 2, "19.00")]).code("summer10");
+                let pricing = Discount::price(basket).await.unwrap();
                 order.reserve_discounts(&pricing).await.unwrap();
                 assert_uses(&summer, 1).await;
                 assert_redeemed(&order, &[]).await;
@@ -163,7 +163,11 @@ mod tests {
         let cluster = cluster(1).await;
         cluster
             .on(0, async || {
-                assert_uses(&automatic("Summer sale").await, 1).await
+                let sale = Discount::automatic("Summer sale")
+                    .percent(10)
+                    .await
+                    .unwrap();
+                assert_uses(&sale, 1).await;
             })
             .await;
     }

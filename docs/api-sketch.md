@@ -106,7 +106,7 @@ segments without changing a column.
 ### Setup
 
 ```rust,ignore
-DiscountServiceProvider::new() -> Self             // ✓ migrations, the outbox tick; step 4 adds discount:sweep
+DiscountServiceProvider::new() -> Self             // ✓ migrations, the outbox tick, discount:sweep every minute
 impl RedeemsDiscounts for Order {}                 // ✓ Key: u64 or i64 (SourceKey, sealed)
 order.redemptions() -> db::Builder<Redemption>     // ✓ its Reserved and Committed ones
 ```
@@ -279,6 +279,7 @@ that names the code (or an automatic discount's title):
 | `MinimumQuantity { code, minimum }` | 422 | Add 3 or more items to use SUMMER10. |
 | `NoQualifyingItems { code }` | 422 | SUMMER10 doesn't apply to anything in your cart. |
 | `WrongCurrency { code, currency }` | 422 | SUMMER10 can only be used when paying in USD. |
+| `NothingOff { code }` | 422 | SUMMER10 takes nothing off your cart yet. |
 | `UsedUp { code }` | 409 | SUMMER10 has been used up. |
 | `AlreadyUsed { code }` | 409 | You've already used SUMMER10. |
 | `DoesntCombine { code, with }` | 409 | SUMMER10 can't be combined with Summer sale. |

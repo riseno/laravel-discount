@@ -104,9 +104,14 @@ impl PendingDiscount {
         Ok(())
     }
 
-    /// Writes a bulk discount's codes for `discount`, in its transaction: the ones that collide
-    /// with a code already taken are made again, for a few rounds.
-    pub(super) async fn insert_bulk_codes(&self, discount: &Discount) -> laravel::Result<()> {
+    /// Writes a bulk discount's codes for `discount`, in its transaction, each `make` of the
+    /// prefix and length: the ones that collide with a code already taken are made again, for a
+    /// few rounds.
+    pub(super) async fn insert_bulk_codes(
+        &self,
+        discount: &Discount,
+        mut make: impl FnMut(&str, usize) -> String,
+    ) -> laravel::Result<()> {
         let Some(count) = self.count else {
             return Ok(());
         };
@@ -124,7 +129,7 @@ impl PendingDiscount {
                         values! {
                             discount_id: discount.id,
                             organization_id: discount.organization_id,
-                            code: generate(&prefix, length),
+                            code: make(&prefix, length),
                             max_uses: 1,
                             created_at: now,
                             updated_at: now,
@@ -142,7 +147,7 @@ impl PendingDiscount {
 }
 
 /// `prefix` and `length` characters of [`ALPHABET`], at random.
-fn generate(prefix: &str, length: usize) -> String {
+pub(super) fn generate(prefix: &str, length: usize) -> String {
     let mut code = prefix.to_owned();
     while code.len() < prefix.len() + length {
         let random = laravel::str::random(length);
@@ -157,6 +162,7 @@ fn generate(prefix: &str, length: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::common::{cluster, error};
 
     #[test]
     fn made_codes_are_the_prefix_and_the_alphabet() {
@@ -169,5 +175,36 @@ mod tests {
                 .all(|character| ALPHABET.contains(character))
         );
         assert_ne!(generate("", 32), generate("", 32));
+    }
+
+    #[tokio::test]
+    async fn codes_that_collide_every_round_give_up_as_taken() {
+        let cluster = cluster(1).await;
+        cluster
+            .on(0, async || {
+                let taken = Discount::code("INF-TAKEN")
+                    .percent(10)
+                    .create()
+                    .await
+                    .unwrap();
+                let mut made = 0;
+                let failed = Discount::bulk("Influencers", 3)
+                    .prefix("inf-")
+                    .percent(10)
+                    .insert_bulk_codes(&taken, |prefix, _| {
+                        made += 1;
+                        format!("{prefix}TAKEN")
+                    })
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    error(&failed),
+                    Error::CodeTaken {
+                        code: "INF-".into()
+                    }
+                );
+                assert_eq!(made, 3 * ROUNDS, "each round makes the 3 again");
+            })
+            .await;
     }
 }

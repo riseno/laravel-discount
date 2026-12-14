@@ -170,6 +170,14 @@ pub async fn order() -> Order {
     Order::create().await.unwrap()
 }
 
+pub async fn orders(n: usize) -> Vec<Order> {
+    let mut orders = Vec::with_capacity(n);
+    for _ in 0..n {
+        orders.push(order().await);
+    }
+    orders
+}
+
 pub fn usd(amount: &str) -> Money {
     Money::of(amount, "USD").unwrap()
 }

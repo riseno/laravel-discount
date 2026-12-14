@@ -7,6 +7,7 @@ use laravel_currency::Money;
 
 use crate::integrations::organization::current_organization;
 use crate::models::code::normalize;
+use crate::models::codes::generate;
 use crate::{
     Discount, DiscountClass, DiscountCode, DiscountItem, DiscountKind, DiscountMethod, Error, Item,
     ItemRole, Percent,
@@ -408,7 +409,7 @@ impl PendingDiscount {
                         }
                     })?;
             }
-            self.insert_bulk_codes(&discount).await?;
+            self.insert_bulk_codes(&discount, generate).await?;
             Ok(discount)
         })
         .await

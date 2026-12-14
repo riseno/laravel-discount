@@ -29,6 +29,24 @@ impl Candidate {
             .map_or(&self.discount.title, |(_, row)| &row.code)
     }
 
+    /// List it in `pricing`'s rejected with the error `refusal` makes of its name, when it's a
+    /// code; an automatic one is left out silently.
+    pub(crate) fn reject(&self, pricing: &mut Pricing, refusal: impl FnOnce(String) -> Error) {
+        if let Some((entered, _)) = &self.code {
+            pricing.rejected.push(Rejected {
+                code: entered.clone(),
+                error: refusal(self.name().to_owned()),
+            });
+        }
+    }
+
+    /// Whether it takes nothing off with `shares`. Free shipping takes nothing off the lines, and
+    /// counts.
+    fn saves_nothing(&self, shares: &[Money]) -> bool {
+        self.discount.kind != DiscountKind::FreeShipping
+            && shares.iter().all(|share| share.is_zero())
+    }
+
     /// Whether it applies to `line`: one of its items of `role` matches it, or it has none.
     fn on(&self, role: ItemRole, line: &Line) -> bool {
         let mut items = self.items.iter().filter(|row| row.role == role).peekable();
@@ -159,11 +177,13 @@ impl Candidate {
 }
 
 /// Choose among `candidates`, which hold for `basket`, and take them off `pricing`, which is at
-/// full price. Each one's saving is what it takes off alone; they're taken largest saving first
-/// (a tie goes to the automatic one, then the lower id), and each joins only if it stacks with
-/// every one taken before it. A code left out is rejected with `DoesntCombine`, naming the one
-/// in its way; an automatic one is left out silently. The chosen apply `Product`, then `Order`,
-/// then `Shipping`, each class in the order chosen, each of what the earlier left.
+/// full price. Each one's saving is what it takes off alone, and one that saves nothing but free
+/// shipping isn't chosen, so it keeps no other out. They're taken largest saving first (a tie goes
+/// to the automatic one, then the lower id), and each joins only if it stacks with every one taken
+/// before it. The chosen apply `Product`, then `Order`, then `Shipping`, each class in the order
+/// chosen, each of what the earlier left; one the earlier left nothing to take is dropped. A code
+/// left out is rejected with `DoesntCombine`, naming the one in its way, or `NothingOff`; an
+/// automatic one is left out silently.
 pub(crate) fn choose(
     basket: &Basket,
     pricing: &mut Pricing,
@@ -173,6 +193,10 @@ pub(crate) fn choose(
     let mut savings = Vec::new();
     for candidate in candidates {
         let shares = candidate.shares(basket, pricing)?;
+        if candidate.saves_nothing(&shares) {
+            candidate.reject(pricing, |code| Error::NothingOff { code });
+            continue;
+        }
         let saving = shares.iter().try_fold(zero, |sum, &share| sum.add(share))?;
         savings.push((saving.amount, candidate));
     }
@@ -189,19 +213,16 @@ pub(crate) fn choose(
             chosen.push(candidate);
             continue;
         };
-        if let Some((entered, _)) = &candidate.code {
-            pricing.rejected.push(Rejected {
-                code: entered.clone(),
-                error: Error::DoesntCombine {
-                    code: candidate.name().to_owned(),
-                    with: taken.name().to_owned(),
-                },
-            });
-        }
+        let with = taken.name().to_owned();
+        candidate.reject(pricing, |code| Error::DoesntCombine { code, with });
     }
     chosen.sort_by_key(|candidate| candidate.discount.class as u8);
     for candidate in chosen {
         let shares = candidate.shares(basket, pricing)?;
+        if candidate.saves_nothing(&shares) {
+            candidate.reject(pricing, |code| Error::NothingOff { code });
+            continue;
+        }
         let discount = &candidate.discount;
         let applied = Applied {
             discount_id: discount.id,

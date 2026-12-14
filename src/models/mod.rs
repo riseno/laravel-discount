@@ -1,7 +1,7 @@
 //! The models: discounts, their codes and items, and redemptions.
 
 mod builder;
-mod code;
+pub(crate) mod code;
 mod codes;
 mod discount;
 mod item;

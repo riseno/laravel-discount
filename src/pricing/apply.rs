@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 use laravel::db::{self, col};
 
+use crate::models::code::normalize;
 use crate::redemption::clock;
 use crate::rules::{Candidate, choose};
 use crate::{
@@ -53,7 +54,7 @@ impl Discount {
             .collect();
         let mut seen = HashSet::new();
         for entered in &basket.codes {
-            if !seen.insert(key(entered)) {
+            if !seen.insert(normalize(entered)) {
                 continue;
             }
             match DiscountCode::find_in(organization_id, entered).await? {
@@ -64,7 +65,9 @@ impl Discount {
                 }),
                 None => pricing.rejected.push(Rejected {
                     code: entered.clone(),
-                    error: Error::CodeNotFound { code: key(entered) },
+                    error: Error::CodeNotFound {
+                        code: normalize(entered),
+                    },
                 }),
             }
         }
@@ -96,14 +99,7 @@ impl Discount {
                 .collect();
             match refusal(&candidate, &basket, &window).await? {
                 None => held.push(candidate),
-                Some(error) => {
-                    if let Some((entered, _)) = candidate.code {
-                        pricing.rejected.push(Rejected {
-                            code: entered,
-                            error,
-                        });
-                    }
-                }
+                Some(error) => candidate.reject(&mut pricing, |_| error),
             }
         }
         choose(&basket, &mut pricing, held)?;
@@ -139,7 +135,7 @@ impl Discount {
         match pricing
             .rejected
             .iter()
-            .find(|rejected| key(&rejected.code) == key(&code))
+            .find(|rejected| normalize(&rejected.code) == normalize(&code))
         {
             Some(rejected) => Err(rejected.error.clone().into()),
             None => Ok(pricing),
@@ -187,9 +183,4 @@ async fn refusal(
         }
     }
     Ok(candidate.holds(basket).err())
-}
-
-/// A code as it's stored: without the spaces around it, in upper case.
-fn key(code: &str) -> String {
-    code.trim().to_uppercase()
 }

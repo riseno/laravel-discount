@@ -137,8 +137,12 @@ async fn percents_round_down_and_amounts_stop_at_the_lines() {
         .on(0, async || {
             let ten = percent("Ten", DiscountClass::Order, 10).await;
             code(&ten, "TEN").await;
-            let pricing = Discount::apply("TEN", one("0.05")).await.unwrap();
+            let pricing = Discount::price(one("0.05").code("TEN")).await.unwrap();
             assert_eq!(pricing.total, usd("0.05"), "10% of $0.05 is $0.00");
+            assert_eq!(
+                pricing.rejected[0].error,
+                Error::NothingOff { code: "TEN".into() }
+            );
 
             let eighth = percent(
                 "Eighth",
@@ -371,6 +375,68 @@ async fn buy_x_get_y_gives_the_cheapest_units_away() {
             code(&half, "HALF").await;
             let pricing = Discount::apply("HALF", basket()).await.unwrap();
             assert_eq!(off(&pricing), [usd("12.50"), usd("0.00"), usd("0.00")]);
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_discount_that_takes_nothing_off_isnt_applied() {
+    let cluster = cluster(1).await;
+    cluster
+        .on(0, async || {
+            Discount::code("HATS")
+                .buy(2, [Item::tag("hat")])
+                .get(1, [Item::tag("hat")])
+                .await
+                .unwrap();
+            let failed = Discount::apply("hats", basket()).await.unwrap_err();
+            assert!(failed.is_nothing_off(), "one hat isn't a set of 3");
+
+            Discount::automatic("Hats on us")
+                .buy(2, [Item::tag("hat")])
+                .get(1, [Item::tag("hat")])
+                .await
+                .unwrap();
+            Discount::code("SHIPFREE").free_shipping().await.unwrap();
+            let pricing = Discount::price(basket().code("shipfree")).await.unwrap();
+            assert_eq!(
+                (
+                    codes(&pricing),
+                    pricing.free_shipping,
+                    pricing.rejected.len()
+                ),
+                (vec![Some("SHIPFREE")], true, 0),
+                "an automatic one that saves nothing is left out, and keeps nothing out"
+            );
+
+            Discount::code("ALLHATS")
+                .percent(100)
+                .on([Item::id("HAT")])
+                .combines_with(DiscountClass::Order)
+                .await
+                .unwrap();
+            Discount::code("HALFOFF")
+                .percent(50)
+                .combines_with(DiscountClass::Product)
+                .await
+                .unwrap();
+            let pricing = Discount::price(one("19.99").code("allhats").code("halfoff"))
+                .await
+                .unwrap();
+            assert_eq!(codes(&pricing), [Some("ALLHATS")]);
+            assert_eq!(
+                (
+                    pricing.rejected[0].code.as_str(),
+                    &pricing.rejected[0].error
+                ),
+                (
+                    "halfoff",
+                    &Error::NothingOff {
+                        code: "HALFOFF".into()
+                    }
+                ),
+                "products go first and leave the order nothing"
+            );
         })
         .await;
 }

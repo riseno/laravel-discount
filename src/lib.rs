@@ -29,8 +29,8 @@ pub use service_provider::DiscountServiceProvider;
 pub mod prelude {
     pub use crate::{
         Basket, Discount, DiscountClass, DiscountCode, DiscountError, DiscountKind, DiscountMethod,
-        DiscountServiceProvider, Error, Item, Line, Pricing, RedeemsDiscounts, Redemption,
-        RedemptionStatus,
+        DiscountServiceProvider, Error, Item, Line, PendingDiscount, PendingReservation, Pricing,
+        RedeemsDiscounts, Redemption, RedemptionStatus,
     };
     pub use laravel::time::ToSpan;
     pub use laravel_currency::{Currency, Money, Rounding};

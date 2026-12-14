@@ -9,6 +9,3 @@ mod redeem;
 
 pub use config::DiscountConfig;
 pub use redeem::*;
-
-#[cfg(test)]
-pub(crate) mod tests;

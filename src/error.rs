@@ -86,6 +86,14 @@ pub enum Error {
     #[status(422)]
     WrongCurrency { code: String, currency: Currency },
 
+    /// The discount holds for the basket but takes nothing off it, such as buy X get Y without a
+    /// full set, or a percent of lines the discounts before it took to zero.
+    #[error(
+        "{code} takes nothing off the basket, so it wasn't applied: buy X get Y needs a full set of .buy(..) and .get(..) units, and the other kinds need lines that still cost something"
+    )]
+    #[status(422)]
+    NothingOff { code: String },
+
     /// The discount, or its code, has no uses left: `max_uses` are reserved or committed.
     #[error(
         "{code} has no uses left, so it wasn't applied and nothing was reserved: raise .max_uses(..), or take it off the basket"
@@ -207,6 +215,7 @@ impl Error {
             Self::WrongCurrency { code, currency } => {
                 format!("{code} can only be used when paying in {currency}.")
             }
+            Self::NothingOff { code } => format!("{code} takes nothing off your cart yet."),
             Self::UsedUp { code } => format!("{code} has been used up."),
             Self::AlreadyUsed { code } => format!("You've already used {code}."),
             Self::DoesntCombine { code, with } => format!("{code} can't be combined with {with}."),
@@ -320,6 +329,7 @@ checks! {
     is_minimum_quantity => MinimumQuantity,
     is_no_qualifying_items => NoQualifyingItems,
     is_wrong_currency => WrongCurrency,
+    is_nothing_off => NothingOff,
     is_used_up => UsedUp,
     is_already_used => AlreadyUsed,
     is_doesnt_combine => DoesntCombine,
@@ -380,6 +390,13 @@ mod tests {
             }
             .message(),
             "SUMMER10 can't be combined with Summer sale."
+        );
+        assert_eq!(
+            Error::NothingOff {
+                code: "HATS".into()
+            }
+            .body(),
+            json!({ "message": "HATS takes nothing off your cart yet.", "error": "nothing_off", "code": "HATS" })
         );
         assert_eq!(
             Error::ReservationExpired { code: "X".into() }.code(),
