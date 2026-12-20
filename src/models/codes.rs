@@ -125,12 +125,26 @@ impl PendingDiscount {
             while left > 0 {
                 let batch = left.min(BATCH);
                 left -= batch;
-                let rows: Vec<Values> = (0..batch)
-                    .map(|_| {
+                let codes: Vec<String> = (0..batch).map(|_| make(&prefix, length)).collect();
+                // `insert_or_ignore` would cut a code past its column on MySQL, and skip a
+                // blank one on SQLite, so check them first.
+                if let Some(code) = codes
+                    .iter()
+                    .find(|code| code.is_empty() || code.len() > 64 || !is_code(code))
+                {
+                    return Err(Error::invalid(
+                        "A code must be 1 to 64 letters, digits, dashes or underscores.",
+                        format!("A made code, {code:?}, isn't 1 to 64 of A-Z, 0-9, - and _"),
+                    )
+                    .into());
+                }
+                let rows: Vec<Values> = codes
+                    .into_iter()
+                    .map(|code| {
                         values! {
                             discount_id: discount.id,
                             organization_id: discount.organization_id,
-                            code: make(&prefix, length),
+                            code: code,
                             max_uses: 1,
                             created_at: now,
                             updated_at: now,
@@ -176,6 +190,30 @@ mod tests {
                 .all(|character| ALPHABET.contains(character))
         );
         assert_ne!(generate("", 32), generate("", 32));
+    }
+
+    #[tokio::test]
+    async fn a_made_code_that_would_be_cut_or_skipped_is_refused() {
+        let cluster = cluster(1).await;
+        cluster
+            .on(0, async || {
+                let discount = Discount::code("INF-OWNER")
+                    .percent(10)
+                    .create()
+                    .await
+                    .unwrap();
+                for made in ["x".repeat(65), String::new(), "lower".into()] {
+                    let failed = Discount::bulk("Influencers", 2)
+                        .percent(10)
+                        .insert_bulk_codes(&discount, |_, _| made.clone())
+                        .await
+                        .unwrap_err();
+                    assert!(matches!(error(&failed), Error::Invalid { .. }), "{made:?}");
+                }
+                let written = db::table("discount_codes").count().await.unwrap();
+                assert_eq!(written, 1, "only the discount's own code");
+            })
+            .await;
     }
 
     #[tokio::test]

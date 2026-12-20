@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.0
+
+2026-12-20
+
+Laravel Rust 0.4.0 support. 0.1 is for Laravel Rust 0.3.
+
+- Builds on `laravel-rust =0.4.0`, `laravel-currency` 0.2 and, with the `organization` feature,
+  `laravel-organization` 0.3. Forced changes: none; the public API is the same as 0.1.
+- Values are checked before each `insert_or_ignore`, which on MySQL cuts a string past its column
+  and then skips it as a duplicate, and on SQLite skips a row that breaks a constraint without an
+  error (a Laravel Rust 0.4.0 bug):
+  - `Inbox::once` refuses a `consumer` over 128 characters or an `event_id` over 26 with
+    `Error::Invalid`, where MySQL would have cut it and skipped the work as a repeat;
+  - `reserve_discounts` refuses a pricing whose customer is over 255 characters, as
+    `Discount::price` already does for a basket;
+  - bulk codes refuse a made code that is blank, over 64 characters or not A-Z, 0-9, `-` and `_`.
+- The package has no remember-me login or `RequestGuard`.
+
 ## 0.1.0
 
 2026-12-14

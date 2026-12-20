@@ -47,6 +47,27 @@ async fn race(cluster: &Cluster, orders: &[Order], pricing: &Pricing) -> Vec<Opt
 }
 
 #[tokio::test]
+async fn a_reservation_refuses_a_customer_its_column_would_cut() {
+    let cluster = cluster(1).await;
+    cluster
+        .on(0, async || {
+            Discount::code("SUMMER10").percent(10).await.unwrap();
+            let mut pricing = Discount::price(shirt().customer("ada").code("summer10"))
+                .await
+                .unwrap();
+            pricing.customer = Some("a".repeat(256));
+            let refused = order().await.reserve_discounts(&pricing).await.unwrap_err();
+            assert!(
+                matches!(error(&refused), Error::Invalid { .. }),
+                "{refused}"
+            );
+            let counted = db::table("discount_customer_uses").count().await.unwrap();
+            assert_eq!(counted, 0, "no row for a customer that would be cut");
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn a_reservation_is_committed_then_released_with_its_events() {
     let cluster = cluster(1).await;
     cluster

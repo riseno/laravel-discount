@@ -21,7 +21,7 @@ is the guide; this is the lookup.
 `Error`, `Item`, `Line`, `PendingDiscount`, `PendingReservation`, `Pricing`, `RedeemsDiscounts`,
 `Redemption` and `RedemptionStatus`, with `laravel::time::ToSpan` (for `30.minutes()`) and
 laravel-currency's `Currency`, `Money` and `Rounding`, so an app needs no laravel-currency of its
-own; one that names it gives the version this uses, `"0.1"`. The events, `DiscountEvent`, `Inbox`,
+own; one that names it gives the version this uses, `"0.2"`. The events, `DiscountEvent`, `Inbox`,
 `Outbox`, `DiscountConfig`, `ReleaseReason`, the pricing result types and the model value types
 are at the crate root.
 

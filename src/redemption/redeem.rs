@@ -13,6 +13,7 @@ use laravel::time::ExactDuration;
 use crate::events::outbox;
 use crate::integrations::organization::{check_in, current_organization};
 use crate::models::source::Source;
+use crate::pricing::check_customer;
 use crate::redemption::clock;
 use crate::redemption::config::{DiscountConfig, LONGEST_RESERVATION};
 use crate::{
@@ -200,6 +201,8 @@ impl PendingReservation {
         applied.sort_by_key(|applied| applied.discount_id);
 
         // Every discount counts a customer's uses, so a limit set later counts the ones before.
+        // `insert_or_ignore` would cut a customer past its column on MySQL, so check it first.
+        check_customer(customer.as_deref())?;
         if let Some(customer) = &customer {
             for applied in &applied {
                 db::table(CUSTOMER_USES)

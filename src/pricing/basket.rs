@@ -8,6 +8,20 @@ use crate::integrations::organization::current_organization;
 /// The most units a line can have.
 const MOST_UNITS: i64 = 1_000_000_000;
 
+/// [`Error::Invalid`] for a customer too long to count: `customer_uses` is a column of 255, and a
+/// longer one would be cut on MySQL, so its row would never be the customer's.
+pub(crate) fn check_customer(customer: Option<&str>) -> Result<(), Error> {
+    match customer.map(|customer| customer.chars().count()) {
+        Some(length) if length > 255 => Err(Error::invalid(
+            "We couldn't check this discount for your account.",
+            format!(
+                "The basket's customer is {length} characters long: give an id of 255 or fewer, such as user.id"
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// What the app prices: lines in one currency, the customer for per-customer limits, and the
 /// codes the customer entered. laravel-cart turns a cart into one with
 /// `impl From<&Cart> for Basket`; an app that isn't a shop builds one, as here.
@@ -129,15 +143,7 @@ impl Basket {
 
     /// [`Error::Invalid`] for a line the basket can't price, or a customer too long to count.
     pub(crate) fn check(&self) -> Result<(), Error> {
-        if let Some(customer) = self.customer.as_ref().filter(|c| c.chars().count() > 255) {
-            return Err(Error::invalid(
-                "We couldn't check this discount for your account.",
-                format!(
-                    "The basket's customer is {} characters long: give an id of 255 or fewer, such as user.id",
-                    customer.chars().count()
-                ),
-            ));
-        }
+        check_customer(self.customer.as_deref())?;
         for line in &self.lines {
             if !(1..=MOST_UNITS).contains(&line.quantity) {
                 return Err(Error::invalid(

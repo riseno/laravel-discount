@@ -6,5 +6,6 @@ mod basket;
 mod result;
 
 pub(crate) use allocate::split;
+pub(crate) use basket::check_customer;
 pub use basket::{Basket, Line};
 pub use result::{Applied, LineDiscount, PricedLine, Pricing, Rejected};

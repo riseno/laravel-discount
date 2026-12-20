@@ -8,7 +8,7 @@ events through an outbox.
 ## At a glance
 
 ```toml
-laravel-discount = "0.1"   # features: organization
+laravel-discount = "0.2"   # features: organization
 ```
 
 ```rust,no_run
@@ -61,12 +61,14 @@ Every type, method, error, event, setting and table is in the [reference](docs/a
 
 ```toml
 [dependencies]
-laravel-discount = "0.1"
-# laravel-discount = { version = "0.1", features = ["organization"] }
+laravel-discount = "0.2"
+# laravel-discount = { version = "0.2", features = ["organization"] }
 ```
 
+This release is for Laravel Rust 0.4; laravel-discount 0.1 is for Laravel Rust 0.3.
+
 `Money`, `Currency` and `Rounding` come with the prelude, so there's nothing else to add. An app
-that names laravel-currency itself gives it the version laravel-discount uses, `"0.1"`, so there's
+that names laravel-currency itself gives it the version laravel-discount uses, `"0.2"`, so there's
 one `Money`.
 
 ```rust,no_run
@@ -92,7 +94,7 @@ impl RedeemsDiscounts for Order {}
 
 Then `laravel migrate`, or `cargo run -- migrate`: the package keeps eight tables, `discounts`,
 `discount_codes`, `discount_items`, `discount_redemptions`, `discount_customer_uses`,
-`discount_sources`, `discount_outbox` and `discount_inbox`. It needs Laravel Rust 0.3 with a
+`discount_sources`, `discount_outbox` and `discount_inbox`. It needs Laravel Rust 0.4 with a
 database (SQLite, PostgreSQL or MySQL), and the scheduler's cron entry, as reservations expire on a
 schedule the package registers itself:
 
