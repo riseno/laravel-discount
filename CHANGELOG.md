@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.2.1
+
+Released on 2026-12-20.
+
+- `commit_discounts` returns `Err(ReservationExpired)` for a reservation the sweep has expired,
+  as it already did before the sweep. It returned `Ok(vec![])`, so a payment handler that only
+  checked for an error charged the discounted price with no use counted, while the sweep gave the
+  use to another order. It's refused on every retry until the order is priced and reserved again.
+- Reserving again lets go of an expired reservation the pricing no longer has: its status becomes
+  `Released`. Its use came back when it expired, so nothing more comes back and no event is
+  recorded.
+- `testing::end(&discount)` and `testing::start(&discount)` set `ends_at` or `starts_at` a second
+  ago by the database's clock, which `app.travel(..)` doesn't move.
+
+### Upgrading
+
+A handler that took an empty result from `commit_discounts` as "the reservation ran out" (such as
+`redeemed.is_empty() && order.discount.is_positive()`) can drop that check and handle
+`Err(error) if error.is_reservation_expired()`: price the basket and reserve again, then commit.
+`Ok(vec![])` now means the order has nothing reserved, or released it. A handler that only checked
+for an error now refuses the late payment, as it should.
+
 ## 0.2.0
 
 2026-12-20

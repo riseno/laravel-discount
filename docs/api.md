@@ -111,9 +111,9 @@ nothing off is `NothingOff`, and an automatic one that takes nothing off is left
 
 | Item | Does |
 | --- | --- |
-| `order.reserve_discounts(&pricing)` | A `PendingReservation`; awaited, the order's live `Vec<Redemption>`. Claims each applied discount's use, its code's and its customer's, in one transaction. Again, it sets what the order has. Give it the `Pricing` as `price` returned it: it trusts the amounts, and checks each window, limit and code again. |
+| `order.reserve_discounts(&pricing)` | A `PendingReservation`; awaited, the order's live `Vec<Redemption>`. Claims each applied discount's use, its code's and its customer's, in one transaction. Again, it sets what the order has, and lets go of an expired one the pricing no longer has. Give it the `Pricing` as `price` returned it: it trusts the amounts, and checks each window, limit and code again. |
 | `.expires_in(duration)` | How long it lasts: 1 second to 30 days, as `30.minutes()`. Default `reserve_for`. |
-| `order.commit_discounts()` | Commits every reservation, or none: `ReservationExpired` when one's time is up. One reserved before its discount ended commits within its time. Returns the committed redemptions; none is `Ok(vec![])`. |
+| `order.commit_discounts()` | Commits every reservation, or none: `ReservationExpired` when one's time is up, before or after the sweep, until the order is priced and reserved again. One reserved before its discount ended commits within its time. Returns the committed redemptions; none reserved, or all released, is `Ok(vec![])`. |
 | `order.release_discounts()` | Releases the `Reserved` and `Committed` redemptions and gives their uses back. Returns them; none is `Ok(vec![])`. |
 | `Discount::sweep()` | Expires the reservations past their time and gives their uses back. Returns how many. |
 | `redemption.source::<Order>()` | `Option<Order>`: the model it belongs to. |
@@ -186,6 +186,8 @@ one is current is `NotInOrganization`. `Discount::scoped()`, `Scoped<Discount>` 
 | `basket([(id, quantity, "19.00")])` | A USD basket of untagged lines: any integer quantity. |
 | `basket([(id, quantity, "19.00", ["tag"])])` | The same with tags. One call's lines have one shape: give each its tags, `vec![..]` when their numbers differ and `vec![]` for none. |
 | `expire(&order).await` | The order's reservations' time is up now, for the sweep or a commit. |
+| `end(&discount).await` | Its `ends_at` is a second ago, by the database's clock, which `app.travel(..)` doesn't move. |
+| `start(&discount).await` | Its `starts_at` is a second ago, by the database's clock. |
 | `assert_uses(&discount, n).await` | Panics unless the discount has `n` uses. |
 | `assert_redeemed(&order, &["CODE"]).await` | Panics unless the codes the order committed are these, in any order and case. |
 

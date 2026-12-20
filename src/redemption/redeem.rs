@@ -103,20 +103,29 @@ impl Discount {
 impl Redemption {
     /// Commit, or release, every redemption `source` holds, in one transaction: what
     /// `commit_discounts` and `release_discounts` run. Returns the ones that are `status` now;
-    /// none is `Ok(vec![])`.
+    /// none is `Ok(vec![])`. A commit is refused while a reservation the sweep expired is the
+    /// newest of its discount.
     pub(crate) async fn end_all(
         source: Source,
         status: RedemptionStatus,
     ) -> laravel::Result<Vec<Self>> {
         db::transaction_with_attempts(ATTEMPTS, async move |_| {
             take(&source).await?;
-            let live = source.redemptions();
-            let discounts = live.clone().pluck(Self::discount_id).await?;
+            let discounts = source.history().pluck(Self::discount_id).await?;
             if discounts.is_empty() {
                 return Ok(vec![]);
             }
             lock(&discounts).await?;
-            let live = live
+            if status == RedemptionStatus::Committed
+                && let Some(lapsed) = lapsed(&source).await?.first()
+            {
+                return Err(Error::ReservationExpired {
+                    code: name(lapsed).await?,
+                }
+                .into());
+            }
+            let live = source
+                .redemptions()
                 .filter(Self::discount_id.is_in(discounts))
                 .order_by("discount_id");
             let mut ended = Vec::new();
@@ -222,10 +231,10 @@ impl PendingReservation {
 
         db::transaction_with_attempts(ATTEMPTS, async move |_| {
             take(&source).await?;
-            // The discounts the order holds now, as well as the pricing's, so it can let go of
+            // The discounts the order has had, as well as the pricing's, so it can let go of
             // those the pricing no longer has.
             let live = source.redemptions();
-            let mut discounts = live.clone().pluck(Redemption::discount_id).await?;
+            let mut discounts = source.history().pluck(Redemption::discount_id).await?;
             discounts.extend(applied.iter().map(|applied| applied.discount_id));
             lock(&discounts).await?;
             let rows = latest(Discount::query().filter(Discount::id.is_in(discounts.clone())))?
@@ -313,6 +322,18 @@ impl PendingReservation {
                 {
                     give_back(&redemption, ReleaseReason::Released).await?;
                 }
+            }
+            // An expired one the pricing no longer has is let go too, so it no longer refuses a
+            // commit. Its use came back when it expired, so nothing comes back and no event.
+            for redemption in lapsed(&source).await? {
+                db::table(REDEMPTIONS)
+                    .filter(col("id").eq(redemption.id))
+                    .filter(col("status").eq(RedemptionStatus::Expired))
+                    .update(values! {
+                        status: RedemptionStatus::Released,
+                        updated_at: clock::now()?,
+                    })
+                    .await?;
             }
             latest(live.order_by("discount_id"))?.get().await
         })
@@ -560,6 +581,23 @@ fn latest<M>(query: Builder<M>) -> laravel::Result<Builder<M>> {
         Driver::MySql | Driver::MariaDb => query.shared_lock(),
         Driver::Postgres | Driver::Sqlite => query,
     })
+}
+
+/// `source`'s reservations the sweep expired that it hasn't reserved again or let go of since:
+/// each discount's newest redemption, when that one is `Expired`. In discount id order; read
+/// under the discounts' lock.
+async fn lapsed(source: &Source) -> laravel::Result<Vec<Redemption>> {
+    let mut newest = latest(
+        source
+            .history()
+            .oldest(Redemption::discount_id)
+            .latest(Redemption::id),
+    )?
+    .get()
+    .await?;
+    newest.dedup_by_key(|redemption| redemption.discount_id);
+    newest.retain(|redemption| redemption.status == RedemptionStatus::Expired);
+    Ok(newest)
 }
 
 /// What an error calls `redemption`: its code, or its discount's title.

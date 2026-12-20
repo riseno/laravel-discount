@@ -1,6 +1,7 @@
-//! Helpers for the application's tests: a basket, an order whose reservations ran out, and checks
-//! of a discount's uses and an order's redemptions. They read the database, so they hold under
-//! `event::fake()`, and they panic with what they found, as assertions do.
+//! Helpers for the application's tests: a basket, an order whose reservations ran out, a discount
+//! that ends or starts now, and checks of a discount's uses and an order's redemptions. They read
+//! the database, so they hold under `event::fake()`, and they panic with what they found, as
+//! assertions do.
 //!
 //! ```no_run
 //! use laravel_discount::prelude::*;
@@ -16,7 +17,7 @@
 //! # Ok(()) }
 //! ```
 
-use laravel::db::values;
+use laravel::db::{Raw, Values, values};
 use laravel_currency::{Currency, Money};
 
 use crate::redemption::clock;
@@ -99,13 +100,61 @@ where
 ///
 /// When its redemptions can't be written.
 pub async fn expire(order: &impl RedeemsDiscounts) {
-    let ended = clock::later(-1).unwrap_or_else(|e| panic!("testing::expire has no database: {e}"));
     order
         .redemptions()
         .filter(Redemption::status.eq(RedemptionStatus::Reserved))
-        .update_values(values! { expires_at: ended })
+        .update_values(values! { expires_at: a_second_ago("testing::expire") })
         .await
         .unwrap_or_else(|e| panic!("testing::expire couldn't write the reservations: {e}"));
+}
+
+/// End `discount` now: its `ends_at` a second ago, by the database's clock, which
+/// `app.travel(..)` doesn't move. Its codes are `Expired` at [`Discount::price`] and reserve, and
+/// an automatic one no longer applies.
+///
+/// ```no_run
+/// # async fn example(discount: laravel_discount::Discount) {
+/// laravel_discount::testing::end(&discount).await;
+/// # }
+/// ```
+///
+/// # Panics
+///
+/// When its row can't be written.
+pub async fn end(discount: &Discount) {
+    let ended = values! { ends_at: a_second_ago("testing::end") };
+    write(discount, "testing::end", ended).await;
+}
+
+/// Start `discount` now: its `starts_at` a second ago, by the database's clock, which
+/// `app.travel(..)` doesn't move. Its codes are found, and an automatic one applies.
+///
+/// ```no_run
+/// # async fn example(discount: laravel_discount::Discount) {
+/// laravel_discount::testing::start(&discount).await;
+/// # }
+/// ```
+///
+/// # Panics
+///
+/// When its row can't be written.
+pub async fn start(discount: &Discount) {
+    let started = values! { starts_at: a_second_ago("testing::start") };
+    write(discount, "testing::start", started).await;
+}
+
+/// The database's time a second ago, for `call`.
+fn a_second_ago(call: &str) -> Raw {
+    clock::later(-1).unwrap_or_else(|e| panic!("{call} has no database: {e}"))
+}
+
+/// Write `values` to `discount`'s row, for `call`.
+async fn write(discount: &Discount, call: &str, values: Values) {
+    Discount::query()
+        .filter(Discount::id.eq(discount.id))
+        .update_values(values)
+        .await
+        .unwrap_or_else(|e| panic!("{call} couldn't write discount {}: {e}", discount.id));
 }
 
 /// Check `discount` has `uses` uses held, reserved or committed, as its row says now.
@@ -166,8 +215,11 @@ pub async fn assert_redeemed(order: &impl RedeemsDiscounts, codes: &[&str]) {
 
 #[cfg(test)]
 mod tests {
+    use laravel::time::{Timestamp, ToSpan};
+
     use super::*;
-    use crate::common::{cluster, order};
+    use crate::Error;
+    use crate::common::{cluster, error, order};
 
     #[tokio::test]
     async fn the_checks_read_what_reserve_commit_and_expire_did() {
@@ -190,6 +242,41 @@ mod tests {
                 order.reserve_discounts(&pricing).await.unwrap();
                 order.commit_discounts().await.unwrap();
                 assert_redeemed(&order, &["summer10"]).await;
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_discount_ends_and_starts_now_by_the_database_clock() {
+        let cluster = cluster(1).await;
+        cluster
+            .on(0, async || {
+                let month = Timestamp::now() + (30 * 24).hours();
+                let shirts = || basket([("TSHIRT", 2, "19.00")]);
+                let summer = Discount::code("SUMMER10")
+                    .percent(10)
+                    .ends_at(month)
+                    .await
+                    .unwrap();
+                Discount::apply("summer10", shirts()).await.unwrap();
+                end(&summer).await;
+                let ended = Discount::apply("summer10", shirts()).await.unwrap_err();
+                assert_eq!(
+                    error(&ended),
+                    Error::Expired {
+                        code: "SUMMER10".into()
+                    }
+                );
+
+                let sale = Discount::automatic("Winter sale")
+                    .percent(20)
+                    .starts_at(month)
+                    .await
+                    .unwrap();
+                assert!(Discount::price(shirts()).await.unwrap().applied.is_empty());
+                start(&sale).await;
+                let pricing = Discount::price(shirts()).await.unwrap();
+                assert_eq!(pricing.applied[0].title, "Winter sale");
             })
             .await;
     }

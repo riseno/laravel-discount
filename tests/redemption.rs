@@ -419,7 +419,93 @@ async fn a_reservation_past_its_time_refuses_commit_and_is_swept_once() {
                 (expired[0].reason, expired[0].redeemed),
                 (ReleaseReason::Expired, false)
             );
-            assert!(order.commit_discounts().await.unwrap().is_empty());
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_reservation_the_sweep_gave_to_another_order_refuses_commit() {
+    let cluster = cluster(1).await;
+    cluster
+        .on(0, async || {
+            let summer = Discount::code("SUMMER10")
+                .percent(10)
+                .max_uses(1)
+                .await
+                .unwrap();
+            let (late, other) = (order().await, order().await);
+            let pricing = Discount::price(shirt().code("summer10")).await.unwrap();
+            late.reserve_discounts(&pricing).await.unwrap();
+            expire(&late).await;
+            assert_eq!(Discount::sweep().await.unwrap(), 1);
+            other.reserve_discounts(&pricing).await.unwrap();
+            other.commit_discounts().await.unwrap();
+
+            let expired = Error::ReservationExpired {
+                code: "SUMMER10".into(),
+            };
+            let refused = late.commit_discounts().await.unwrap_err();
+            assert_eq!(error(&refused), expired);
+            let again = late.commit_discounts().await.unwrap_err();
+            assert_eq!(error(&again), expired, "a retried commit is refused too");
+            assert_uses(&summer, 1).await;
+            testing::assert_redeemed(&late, &[]).await;
+            assert_eq!(
+                other.commit_discounts().await.unwrap().len(),
+                1,
+                "a retried commit of a committed order is Ok"
+            );
+
+            // Priced again, the code is used up: reserving that pricing lets the expired one go.
+            let repriced = Discount::price(shirt().code("summer10")).await.unwrap();
+            assert!(repriced.applied.is_empty());
+            late.reserve_discounts(&repriced).await.unwrap();
+            assert!(late.commit_discounts().await.unwrap().is_empty());
+            assert_uses(&summer, 1).await;
+            assert_eq!(
+                events::<DiscountReleased>("DiscountReleased").await.len(),
+                1,
+                "its use came back once"
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_swept_reservation_refuses_commit_after_another_was_released() {
+    let cluster = cluster(1).await;
+    cluster
+        .on(0, async || {
+            Discount::code("SUMMER10")
+                .percent(10)
+                .combines_with(DiscountClass::Order)
+                .await
+                .unwrap();
+            Discount::automatic("Winter sale")
+                .percent(10)
+                .min_quantity(3)
+                .combines_with(DiscountClass::Order)
+                .await
+                .unwrap();
+            let order = order().await;
+            let both = Discount::price(basket([("TSHIRT", 3, "19.00")]).code("summer10"))
+                .await
+                .unwrap();
+            assert_eq!(both.applied.len(), 2);
+            order.reserve_discounts(&both).await.unwrap();
+            let summer = Discount::price(shirt().code("summer10")).await.unwrap();
+            order.reserve_discounts(&summer).await.unwrap();
+            expire(&order).await;
+            assert_eq!(Discount::sweep().await.unwrap(), 1);
+
+            // The sale's released redemption is newer than SUMMER10's expired one.
+            let refused = order.commit_discounts().await.unwrap_err();
+            assert_eq!(
+                error(&refused),
+                Error::ReservationExpired {
+                    code: "SUMMER10".into()
+                }
+            );
         })
         .await;
 }

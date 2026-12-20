@@ -422,21 +422,16 @@ async fn a_commit_racing_the_sweep_past_its_time_gives_the_use_back_once() {
         })
         .await;
 
-    // A commit the sweep beat has nothing left to commit; one that beat the sweep is refused.
+    // Every commit is refused, whether the sweep beat it or not.
     let commits = cluster
         .race(12, |i| {
             let held = held.clone();
             Box::pin(async move {
                 if i % 2 == 0 {
-                    Discount::sweep().await.map(drop).map_err(|e| error(&e))
+                    Discount::sweep().await.map(|_| None).map_err(|e| error(&e))
                 } else {
-                    match held[i / 2].commit_discounts().await {
-                        Ok(committed) => {
-                            assert!(committed.is_empty(), "{committed:?}");
-                            Ok(())
-                        }
-                        Err(e) => Err(error(&e)),
-                    }
+                    let committed = held[i / 2].commit_discounts().await;
+                    Ok(committed.err().map(|e| error(&e)))
                 }
             })
         })
@@ -447,7 +442,8 @@ async fn a_commit_racing_the_sweep_past_its_time_gives_the_use_back_once() {
     assert!(
         commits
             .iter()
-            .all(|done| done.as_ref().err().is_none_or(|e| *e == expired)),
+            .enumerate()
+            .all(|(i, done)| *done == Ok((i % 2 == 1).then(|| expired.clone()))),
         "{commits:?}"
     );
     cluster

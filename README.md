@@ -306,8 +306,8 @@ match order.commit_discounts().await {
   reservation back.
 - **The order is the idempotency key**: it has at most one live redemption of each discount.
   Reserving again *sets* what the order has: the same discount, code and customer keep their use
-  and start the time again, one the pricing no longer has is released, and a new one is claimed.
-  A retry never counts twice.
+  and start the time again, one the pricing no longer has is released, even one that expired, and
+  a new one is claimed. A retry never counts twice.
 - Reserve trusts the `Pricing` it's given for the amounts and the basket's conditions: reserve it
   as `price` returned it on the server, never one a client sent or one changed since. It checks
   again each discount's window and limits, and that each code is its discount's.
@@ -315,8 +315,10 @@ match order.commit_discounts().await {
   one order with different pricings leave it with the last one's, and the other's
   `Vec<Redemption>` is out of date. Read `order.redemptions()`, or commit, before charging.
 - `commit_discounts` refuses a reservation whose time is up, whether or not the sweep has run:
-  `ReservationExpired`, and none is committed. One committed already is returned as it is. One
-  reserved before the discount ended commits within its time.
+  `ReservationExpired`, and none is committed. It's refused again on every retry until the order
+  is priced and reserved again, as the sweep may have given the use to another order. One
+  committed already is returned as it is. One reserved before the discount ended commits within
+  its time. `Ok(vec![])` is an order with nothing reserved, or released.
 - `order.redemptions()` is a query of its `Reserved` and `Committed` redemptions, and
   `redemption.source::<Order>()` reads the order back.
 
@@ -388,6 +390,8 @@ testing::assert_uses(&summer, 1).await;
 testing::expire(&order).await;                            // its time is up now
 app.command("discount:sweep").await.assert_error_output_contains("Expired 1 reservations.");
 testing::assert_uses(&summer, 0).await;
+testing::end(&summer).await;                              // ends_at a second ago
+assert!(Discount::apply("summer10", testing::basket([("TEE", 1, "25.00")])).await.is_err());
 # Ok(()) }
 ```
 
@@ -399,6 +403,8 @@ found (`discount 3 ("SUMMER10") has 2 uses, not 1`). `testing::assert_redeemed(&
   tags)` with `vec![..]` when their numbers of tags differ.
 - `discount:sweep` prints on stderr, so check it with `assert_error_output_contains`;
   `Discount::sweep()` returns how many.
+- Windows go by the database's clock, which `app.travel(..)` doesn't move: `testing::end(&discount)`
+  ends one now and `testing::start(&discount)` starts one now.
 
 An event is published after the change commits, so publish it before checking, and feed a copy of
 it to the listener to check a second delivery does nothing:

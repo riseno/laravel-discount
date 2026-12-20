@@ -18,13 +18,17 @@ impl Source {
         }
     }
 
+    /// All its redemptions, whatever their status.
+    pub(crate) fn history(&self) -> laravel::db::Builder<Redemption> {
+        Redemption::query().filter(
+            Redemption::source_type.eq(self.kind.as_str()) & Redemption::source_id.eq(self.id),
+        )
+    }
+
     /// Its redemptions that hold a use, `Reserved` or `Committed`.
     pub(crate) fn redemptions(&self) -> laravel::db::Builder<Redemption> {
-        Redemption::query().filter(
-            Redemption::source_type.eq(self.kind.as_str())
-                & Redemption::source_id.eq(self.id)
-                & Redemption::status
-                    .is_in([RedemptionStatus::Reserved, RedemptionStatus::Committed]),
+        self.history().filter(
+            Redemption::status.is_in([RedemptionStatus::Reserved, RedemptionStatus::Committed]),
         )
     }
 }
@@ -98,8 +102,8 @@ pub trait RedeemsDiscounts: Model<Key: SourceKey> {
     /// Reserve the discounts `pricing` applied, a use of each, to keep while the order is paid:
     /// 15 minutes, or [`expires_in`](PendingReservation::expires_in). Reserving again *sets*
     /// what the order has: the same discount, code and customer keep their use and start the
-    /// time again, one the pricing no longer has is released, and a new one is claimed. Awaits to
-    /// the order's redemptions, in discount id order.
+    /// time again, one the pricing no longer has is released, even one that expired, and a new
+    /// one is claimed. Awaits to the order's redemptions, in discount id order.
     ///
     /// Reserve the pricing the server computed, as `price` returned it, never one a client sent
     /// or one changed since: it trusts its amounts. One order's reserves, commits and releases
@@ -131,7 +135,7 @@ pub trait RedeemsDiscounts: Model<Key: SourceKey> {
 
     /// Commit the order's reservations, such as when it's paid, in one transaction: each one's
     /// use is kept for good. Returns its redemptions, `Committed`; one committed already is
-    /// returned as it is, and none is `Ok(vec![])`.
+    /// returned as it is, and none reserved, or all released, is `Ok(vec![])`.
     ///
     /// ```no_run
     /// # async fn example(order: impl laravel_discount::RedeemsDiscounts) -> laravel::Result<()> {
@@ -142,7 +146,8 @@ pub trait RedeemsDiscounts: Model<Key: SourceKey> {
     /// # Errors
     ///
     /// [`Error::ReservationExpired`](crate::Error::ReservationExpired) when one of them ran out of
-    /// time, and none is committed: price and reserve again, then commit.
+    /// time, before or after the sweep, and none is committed: price and reserve again, then
+    /// commit.
     fn commit_discounts(&self) -> impl Future<Output = laravel::Result<Vec<Redemption>>> + Send {
         Redemption::end_all(Source::of(self), RedemptionStatus::Committed)
     }
