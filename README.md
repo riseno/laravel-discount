@@ -8,7 +8,7 @@ events through an outbox.
 ## At a glance
 
 ```toml
-laravel-discount = "0.3"   # features: organization
+laravel-discount = "0.4"   # features: organization
 ```
 
 ```rust,no_run
@@ -61,11 +61,11 @@ Every type, method, error, event, setting and table is in the [reference](docs/a
 
 ```toml
 [dependencies]
-laravel-discount = "0.3"
-# laravel-discount = { version = "0.3", features = ["organization"] }
+laravel-discount = "0.4"
+# laravel-discount = { version = "0.4", features = ["organization"] }
 ```
 
-This release is for Laravel Rust 0.5; laravel-discount 0.2 is for Laravel Rust 0.4 and 0.1 for Laravel Rust 0.3.
+This release is for Laravel Rust 0.7; laravel-discount 0.3 is for Laravel Rust 0.5, 0.2 for Laravel Rust 0.4 and 0.1 for Laravel Rust 0.3.
 
 `Money`, `Currency` and `Rounding` come with the prelude, so there's nothing else to add. An app
 that names laravel-currency itself gives it the version laravel-discount uses, `"0.3"`, so there's
